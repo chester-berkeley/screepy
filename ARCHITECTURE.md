@@ -1,0 +1,196 @@
+# screepy architecture
+
+screepy is a single Rust binary. `screepy daemon` runs a resident GTK 4 application
+that owns every on-screen surface (gtk4-layer-shell). Every other subcommand is a thin
+client that sends one JSON line to the daemon's Unix socket and starts the daemon first
+when it is not running.
+
+The behaviour, shortcuts and look follow the QML reference implementation (ecu-shot);
+`DESIGN.md` there is the design spec and its tokens live in `src/theme.rs`.
+
+## Build and run
+
+```sh
+nix develop -c cargo build          # debug build (dependencies optimised)
+nix develop -c cargo clippy --all-targets
+nix develop -c cargo test
+nix build                           # wrapped package with grim, wl-clipboard, tesseract, zbar, wf-recorder, ffmpeg on PATH
+```
+
+Live testing on Hyprland (start GUI processes through the compositor so they get the
+session environment, stop them by PID):
+
+```sh
+hyprctl dispatch 'hl.dsp.exec_cmd("/path/to/target/debug/screepy daemon")'
+target/debug/screepy open                 # overlay on the focused monitor
+cargo run --example vpointer -- 3840 1080 drag 400 300 900 600   # virtual pointer: move | click | drag, layout size first
+wtype -k Return                           # keys go to the overlay (exclusive keyboard)
+target/debug/screepy quit
+```
+
+## Module map
+
+| Path | Role |
+| --- | --- |
+| `src/main.rs` | CLI entry: parse args, run the daemon or send one command |
+| `src/lib.rs` | Module list |
+| `src/app.rs` | `App` (daemon state), command dispatch, open/screen flows |
+| `src/ipc/` | `Command` enum (wire format), `parse_args`, socket server and client |
+| `src/shot.rs` | Shared vocabulary: `Kind`, `Mode`, `DELAYS`, `ShotResult`, `ResultKind`, `Area` |
+| `src/geom.rs` | `Point`, `Rect` (logical), `PixelRect` (device), `crop`, selection handles |
+| `src/capture/` | `grab_output`: native Wayland capture, grim fallback, Hyprland pointer parking, pixel conversion |
+| `src/compositor/` | `Compositor` trait + `Hyprland`, `Sway`, `Generic` |
+| `src/config.rs` | TOML config, every field defaulted |
+| `src/theme.rs` | Ecu Slate tokens (light/dark), overrides, CSS provider, portal colour scheme |
+| `src/i18n.rs` | `Strings` tables, English and Turkish, picked from `LC_ALL`/`LC_MESSAGES`/`LANG` |
+| `src/icons.rs` | Embedded SVG icons (`assets/icons`), rendered with resvg, cached textures |
+| `src/files.rs` | Pictures/Videos folders, timestamps, PNG encoding, `file://` URIs |
+| `src/clipboard.rs` | wl-clipboard-rs copy helpers, `snapshot`/`restore` hooks |
+| `src/notify.rs` | `notify-send` wrapper |
+| `src/deliver.rs` | Save + copy + show result for photos (plain, copy-only, delayed, full screen) |
+| `src/qr.rs` | QR scan with `zbarimg`, scratch images in `$XDG_RUNTIME_DIR` |
+| `src/ui/paint.rs` | `PaintArea`: a widget that draws with a `GtkSnapshot` closure |
+| `src/ui/draw.rs` | Snapshot helpers: rects, borders, shadows, panel, scrim, selection frame, pill, text |
+| `src/ui/widgets.rs` | `Icon`, `ToolButton`, `Toolbar`, `ToolGroup`, `attach_tip`, `pill_label` |
+| `src/ui/overlay/` | Capture overlay: `Overlay`, `OverlayLayer` trait, capture bar, frame/scrim/loupe drawing |
+| `src/editor/` | Annotation editor hook (feature A) |
+| `src/ocr/` | Text recognition hook (feature B) |
+| `src/result_card/` | `ResultCard` (feature C) |
+| `src/pins/` | `Pins` (feature C) |
+| `src/scroll/` | `Scroller` (feature D) |
+| `src/record/` | `Recorder` (feature D) |
+| `examples/vpointer.rs` | Dev tool: drives a virtual pointer for live tests |
+
+## Data flow
+
+```
+screepy open ──socket──▶ ipc::server ──MainContext::invoke──▶ App::dispatch(Command::Open{kind})
+   App::open
+     ├─ compositor.focused_output() → gdk::Monitor → OutputInfo (logical geometry)
+     ├─ gio::spawn_blocking: capture::grab_output(output)   (park pointer on Hyprland,
+     │                       ext-image-copy-capture → wlr-screencopy → grim)
+     │                       + compositor.windows(output)
+     └─ Overlay::open(app, kind, frame, output, monitor, windows)
+          ├─ layer-shell window on that monitor, exclusive keyboard
+          ├─ PaintArea canvas: frozen frame, layer snapshot, scrim, guides, frame, W × H pill, loupe
+          └─ CaptureBar (kinds | modes | delay, audio) + key hints
+   Overlay::fire (Enter, mouse release, IPC capture)
+     ├─ photo, no delay    → Phase::Adjust (handles) → editor::begin(&overlay)
+     │                         Enter / capture → Overlay::confirm → deliver::photo
+     ├─ photo, delay       → close, deliver::delayed_photo (re-capture after the delay)
+     ├─ text               → ocr::open(&overlay, rect)
+     ├─ qr                 → qr::scan
+     ├─ video, gif         → app.recorder.start(&app, RecordRequest)
+     └─ scroll             → app.scroller.start(&app, ScrollRequest)
+   deliver::photo → files::write_png (Pictures/<folder>/<stamp>.png) → clipboard → app.card.show(ShotResult)
+```
+
+Everything GTK runs on the main thread. Blocking work (capture, PNG encoding, external
+tools) runs in `gio::spawn_blocking` and is awaited from `glib::spawn_future_local`.
+`App` is reachable from the main thread through `app::current()`; features receive
+`&Rc<App>` explicitly.
+
+## Coordinate systems
+
+- **Logical pixels**: GTK widget coordinates. The overlay canvas covers one monitor, so
+  overlay coordinates are logical and relative to that monitor's top-left. `Rect`,
+  `Point`, `Area::rect`, `OutputInfo` and compositor window rects are logical.
+  `OutputInfo.x/y` is the monitor's position in the global logical layout (what
+  `grim -g`, `wf-recorder -g` and `hyprctl` use).
+- **Device pixels**: the captured `Frame` (`RgbaImage`, opaque RGBA) is the output's
+  real resolution after undoing the output transform. `PixelRect` is device pixels.
+- **Scale**: `Overlay::k()` = frame width / logical width (1, 1.25, 2, …). Convert with
+  `geom::crop(&rect, view_w, view_h, frame_w, frame_h)` or `Overlay::crop_of(&rect)`;
+  never assume integer scale. Global logical geometry for CLI tools is
+  `output.x + rect.x` etc. (`RecordRequest`/`ScrollRequest` carry both `area` and `crop`).
+- Export and flatten at device resolution: crop from `Frame`, draw annotations scaled
+  by `k`.
+
+## Extension points
+
+All of these compile today with minimal behaviour; feature work replaces the bodies,
+keeping the signatures (add methods freely).
+
+### Overlay layer (`src/ui/overlay/layer.rs`)
+
+```rust
+pub trait OverlayLayer {
+    fn key(&self, overlay: &Overlay, key: gdk::Key, mods: gdk::ModifierType) -> bool;  // first chance at keys
+    fn snapshot(&self, overlay: &Overlay, snapshot: &gtk4::Snapshot);  // above the frame, below the scrim
+    fn wants_pointer(&self, overlay: &Overlay, at: Point) -> bool;      // true: canvas pointer goes to the layer
+    fn pointer(&self, overlay: &Overlay, event: PointerEvent);          // Press{at,button,clicks}/Motion/Release
+    fn chrome(&self) -> Chrome;                                          // handles, guides, loupe, size pill
+    fn confirm(&self, overlay: &Overlay) -> bool;                        // `screepy capture`
+    fn selection_changed(&self, overlay: &Overlay);                      // after a handle drag
+    fn detach(&self, overlay: &Overlay);                                 // remove your widgets
+}
+```
+
+A feature installs itself with `overlay.set_layer(Some(Rc::new(...)))`, adds its own
+widgets (toolbars, text entries) to `overlay.stage()` (a `gtk4::Overlay` above the
+canvas) and removes them in `detach`. When `wants_pointer` is false the overlay keeps
+handling the selection (new drag, move, resize by handles). Useful `Overlay` methods:
+`app`, `frame`, `texture`, `output`, `k`, `view_size`, `selection`, `set_selection`,
+`crop`, `crop_of`, `area`, `what`, `mouse`, `pixel_hex`, `queue_draw`, `set_layer`,
+`deliver_photo(img, copy_only)`, `close`, `cancel`, `downgrade` (weak handle for
+closures). Esc and Enter reach the layer first; Esc falls back to cancel.
+
+### Editor (feature A): `src/editor/`
+
+`editor::begin(&Overlay)` is called when a photo selection is confirmed without delay
+(the overlay is in `Phase::Adjust` with handles). Install an `OverlayLayer` with the
+annotation toolbar; finish with `overlay.deliver_photo(flattened, copy_only)`, pin with
+`app.pins.add(...)`, OCR with `ocr::open(overlay, rect)` (the OCR layer should return to
+editing on Esc when opened from the editor).
+
+### OCR (feature B): `src/ocr/`, `src/qr.rs`
+
+`ocr::open(&Overlay, Rect)` currently recognises the area with `tesseract` and copies
+the text. Replace it with the selectable text layer (an `OverlayLayer` with
+`wants_pointer` true, TSV word boxes, line grouping). `qr::scan` is complete.
+
+### Result card, pins, clipboard (feature C): `src/result_card/`, `src/pins/`, `src/clipboard.rs`
+
+- `ResultCard::show(&self, app: &Rc<App>, result: ShotResult)` and `hide()`;
+  `ShotResult` carries kind, thumbnail/file paths, title (`what`), `dims`, text `body`,
+  `empty` and the source `Area` (for the fly-out animation). Today it sends a notification.
+- `Pins::add(&self, app, path, origin: Option<Area>) -> Result<()>`, `close_all`, `count`.
+  `screepy pin <file>` and `screepy unpin-all` already reach these.
+- `clipboard::snapshot(ours_mime, ours)` is called right before each copy;
+  `clipboard::restore()` backs `screepy restore-clipboard` and the card's delete action.
+
+### Scrolling capture and recording (feature D): `src/scroll/`, `src/record/`
+
+- `Scroller::{busy, start(app, ScrollRequest), finish, cancel}`; `screepy stop` finishes
+  and `screepy cancel` cancels. Port `stitch/ecu-stitch.c` into `src/scroll/` as pure
+  Rust with unit tests. `capture::grab_output` or a region crop of it gives frames.
+- `Recorder::{busy, start(app, RecordRequest), stop}`; `screepy open|record|gif` while
+  busy stops it (as in the reference). Use `files::videos`, wf-recorder and ffmpeg with
+  the reference arguments; deliver with `ShotResult { kind: Video | Gif, .. }`.
+
+### Config, theme, i18n, packaging (feature E)
+
+`src/config.rs`, `src/theme.rs`, `src/i18n.rs`, `nix/`, `flake.nix`, packaging and CI.
+`App::reload_config` and `App::refresh_theme` exist for live reload.
+
+## File ownership for parallel work
+
+| Agent | Owns | May touch lightly |
+| --- | --- | --- |
+| A annotation | `src/editor/**` | `src/ui/widgets.rs` (new widgets: swatch, size dots), `src/ui/draw.rs` |
+| B OCR | `src/ocr/**`, `src/qr.rs` | |
+| C pins, card, clipboard | `src/pins/**`, `src/result_card/**`, `src/clipboard.rs` | `src/deliver.rs` |
+| D scroll, record | `src/scroll/**`, `src/record/**` | `src/capture/**` (region capture helpers) |
+| E config, theme, i18n, packaging | `src/config.rs`, `src/theme.rs`, `src/i18n.rs`, `nix/**`, `flake.nix`, CI, PKGBUILD | `Cargo.toml` |
+
+Shared files (`src/app.rs`, `src/ui/overlay/**`, `src/shot.rs`, `src/geom.rs`,
+`src/ipc/**`, `Cargo.toml`) should only get small additive changes; add new strings to
+both tables in `src/i18n.rs` in one block per feature to keep merges trivial.
+
+## Conventions
+
+- English code, UI and docs; Turkish only in `src/i18n.rs`.
+- No comment lines except short `// ---- section` dividers.
+- No `unwrap()` on runtime paths; unit tests for pure logic.
+- Colours only from theme tokens (`theme.c("accent")`, CSS `@accent`); annotation
+  colours from `theme.inks`.
