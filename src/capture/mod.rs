@@ -40,6 +40,13 @@ impl Frame {
     }
 }
 
+pub fn grab_unparked(output: &str) -> Result<RgbaImage> {
+    wayland::grab(output).or_else(|e| {
+        eprintln!("screepy: native capture failed ({e:#}), using grim");
+        grim::grab(output)
+    })
+}
+
 pub fn grab_output(output: &str, compositor: &dyn Compositor) -> Result<Frame> {
     let parked = compositor.park_pointer(output);
     let result = wayland::grab(output).or_else(|e| {

@@ -1,10 +1,24 @@
+use std::cell::{Cell, RefCell};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::rc::Rc;
+use std::time::Duration;
 
-use crate::app::App;
+use anyhow::{Context, Result, bail};
+use gtk4::{gio, glib, prelude::*};
+use gtk4_layer_shell::{Edge, KeyboardMode, LayerShell};
+
+use crate::app::{self, App};
 use crate::compositor::OutputInfo;
-use crate::geom::{PixelRect, Rect};
-use crate::notify;
-use crate::shot::Kind;
+use crate::config::Config;
+use crate::geom::{PixelRect, Point, Rect};
+use crate::i18n::Strings;
+use crate::scroll::{place, surface};
+use crate::shot::{Area, Kind, ResultKind, ShotResult};
+use crate::ui::draw;
+use crate::ui::paint::PaintArea;
+use crate::ui::widgets::{Tone, ToolButton, Toolbar};
+use crate::{clipboard, files, notify, ui};
 
 #[derive(Clone, Debug)]
 pub struct RecordRequest {
@@ -18,21 +32,680 @@ pub struct RecordRequest {
     pub audio: bool,
 }
 
+// ---- command lines
+
+pub fn clock(s: u32) -> String {
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+pub fn target(req: &RecordRequest) -> Vec<String> {
+    if req.full {
+        return vec!["-o".into(), req.output.name.clone()];
+    }
+    let k = if req.k > 0.0 { req.k } else { 1.0 };
+    let c = req.crop;
+    let x = (req.output.x + f64::from(c.x) / k).round() as i64;
+    let y = (req.output.y + f64::from(c.y) / k).round() as i64;
+    let w = (f64::from(c.w) / k).round() as i64 & !1;
+    let h = (f64::from(c.h) / k).round() as i64 & !1;
+    vec!["-g".into(), format!("{x},{y} {w}x{h}")]
+}
+
+pub fn wf_args(
+    target: &[String],
+    fps: u32,
+    crf: u32,
+    audio: Option<&str>,
+    file: &Path,
+) -> Vec<String> {
+    let mut a = vec!["-y".to_owned()];
+    a.extend(target.iter().cloned());
+    a.extend(["-r".to_owned(), fps.to_string()]);
+    if let Some(sink) = audio {
+        a.push("--audio-backend=pipewire".into());
+        a.push(format!("--audio={sink}.monitor"));
+    }
+    a.extend(
+        [
+            "-c",
+            "libx264",
+            "-p",
+            "preset=veryfast",
+            "-p",
+            &format!("crf={crf}"),
+            "-x",
+            "yuv420p",
+            "-f",
+        ]
+        .map(str::to_owned),
+    );
+    a.push(file.to_string_lossy().into_owned());
+    a
+}
+
+pub fn gif_filter(fps: u32, width: u32) -> String {
+    format!(
+        "fps={fps},scale='min({width},iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+    )
+}
+
+pub fn sink_name(wpctl: &str) -> Option<String> {
+    wpctl.lines().find_map(|l| {
+        let rest = &l[l.find("node.name = \"")? + 13..];
+        let end = rest.rfind('"')?;
+        Some(rest[..end].to_owned()).filter(|s| !s.is_empty())
+    })
+}
+
+pub fn sink_target(pw_dump: &str, sink: &str) -> Option<String> {
+    let nodes: Vec<serde_json::Value> = serde_json::from_str(pw_dump).ok()?;
+    let want = format!("{sink}.out");
+    nodes
+        .iter()
+        .filter(|n| n["type"] == "PipeWire:Interface:Node")
+        .map(|n| &n["info"]["props"])
+        .find(|p| p["node.name"].as_str() == Some(want.as_str()))
+        .and_then(|p| p["target.object"].as_str())
+        .map(str::to_owned)
+}
+
+fn run(cmd: &str, args: &[&str]) -> Option<String> {
+    let out = Command::new(cmd)
+        .args(args)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+fn audio_sink() -> Option<String> {
+    let sink = sink_name(&run("wpctl", &["inspect", "@DEFAULT_AUDIO_SINK@"])?)?;
+    Some(
+        run("pw-dump", &[])
+            .and_then(|d| sink_target(&d, &sink))
+            .unwrap_or(sink),
+    )
+}
+
+fn clear(prefix: &str, ext: &str) {
+    let Ok(dir) = std::fs::read_dir(files::runtime_dir()) else {
+        return;
+    };
+    for e in dir.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if name.starts_with(prefix) && name.ends_with(ext) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+// ---- worker
+
+#[derive(Clone)]
+struct Plan {
+    kind: Kind,
+    stamp: String,
+    file: PathBuf,
+    target: Vec<String>,
+    audio: bool,
+    config: Config,
+    t: &'static Strings,
+}
+
+enum Event {
+    Started(u32),
+    Exited,
+    Failed,
+}
+
+fn send(epoch: u64, ev: Event) {
+    glib::MainContext::default().invoke(move || {
+        if let Some(app) = app::current() {
+            app.recorder.event(&app, epoch, ev);
+        }
+    });
+}
+
+fn record(epoch: u64, plan: &Plan) -> Result<()> {
+    let (fps, sink) = if plan.kind == Kind::Gif {
+        clear("screepy-rec-", ".mp4");
+        (plan.config.gif.fps, None)
+    } else {
+        let sink = if plan.audio { audio_sink() } else { None };
+        (plan.config.video.fps, sink)
+    };
+    let args = wf_args(
+        &plan.target,
+        fps,
+        plan.config.video.quality,
+        sink.as_deref(),
+        &plan.file,
+    );
+    let mut child = Command::new("wf-recorder")
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("wf-recorder is not installed")?;
+    send(epoch, Event::Started(child.id()));
+    child.wait()?;
+    Ok(())
+}
+
+fn ffmpeg(args: &[&str]) -> Result<()> {
+    let ok = Command::new("ffmpeg")
+        .args(["-y", "-loglevel", "error"])
+        .args(args)
+        .stdin(Stdio::null())
+        .status()
+        .context("ffmpeg is not installed")?
+        .success();
+    if !ok {
+        bail!("ffmpeg failed");
+    }
+    Ok(())
+}
+
+fn non_empty(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.len() > 0)
+}
+
+fn finish(plan: &Plan) -> Result<(PathBuf, Option<PathBuf>)> {
+    let file = if plan.kind == Kind::Gif {
+        if !non_empty(&plan.file) {
+            bail!("no recording");
+        }
+        let out = files::unique(&files::videos(&plan.config, plan.t)?, &plan.stamp, "gif");
+        let filter = gif_filter(plan.config.gif.fps, plan.config.gif.max_width);
+        let src = plan.file.to_string_lossy().into_owned();
+        let dst = out.to_string_lossy().into_owned();
+        let made = ffmpeg(&["-i", &src, "-vf", &filter, &dst]);
+        let _ = std::fs::remove_file(&plan.file);
+        made?;
+        out
+    } else {
+        if !non_empty(&plan.file) {
+            bail!("no recording");
+        }
+        plan.file.clone()
+    };
+    clipboard::snapshot("text/uri-list", files::file_uri(&file).as_bytes());
+    clipboard::copy_file(&file)?;
+    clear("screepy-rec-thumb-", ".png");
+    let thumb = files::runtime_dir().join(format!("screepy-rec-thumb-{}.png", plan.stamp));
+    let src = file.to_string_lossy().into_owned();
+    let dst = thumb.to_string_lossy().into_owned();
+    let thumb = ffmpeg(&["-i", &src, "-frames:v", "1", "-vf", "scale=592:-2", &dst])
+        .ok()
+        .map(|_| thumb);
+    Ok((file, thumb))
+}
+
+// ---- indicator
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Countdown,
+    Starting,
+    Recording,
+    Saving,
+}
+
+struct Indicator {
+    window: gtk4::Window,
+    dot: PaintArea,
+    label: gtk4::Label,
+    stop: ToolButton,
+}
+
+struct Session {
+    epoch: u64,
+    req: RecordRequest,
+    phase: Rc<Cell<Phase>>,
+    countdown: Cell<u32>,
+    elapsed: Cell<u32>,
+    stop_asked: Cell<bool>,
+    pid: Cell<Option<u32>>,
+    timer: RefCell<Option<glib::SourceId>>,
+    plan: RefCell<Option<Plan>>,
+    indicator: Option<Indicator>,
+}
+
+impl Session {
+    fn sync(&self, t: &Strings) {
+        let Some(ind) = &self.indicator else {
+            return;
+        };
+        let (text, icon, tone, tip) = match self.phase.get() {
+            Phase::Countdown => (
+                self.countdown.get().to_string(),
+                "close",
+                Tone::Danger,
+                t.cancel,
+            ),
+            Phase::Starting | Phase::Recording => (
+                clock(self.elapsed.get()),
+                "check",
+                Tone::Accent,
+                t.rec_stop,
+            ),
+            Phase::Saving => (t.rec_saving.to_owned(), "check", Tone::Accent, t.rec_stop),
+        };
+        ind.label.set_text(&text);
+        ind.stop.set_icon(icon);
+        ind.stop.set_tone(tone);
+        ind.stop.set_tip(tip, "");
+        ind.stop.button.set_sensitive(self.phase.get() != Phase::Saving);
+        ind.dot.queue_draw();
+    }
+
+    fn stop_timer(&self) {
+        if let Some(id) = self.timer.take() {
+            id.remove();
+        }
+    }
+
+    fn close(&self) {
+        self.stop_timer();
+        if let Some(ind) = &self.indicator {
+            ind.window.destroy();
+        }
+    }
+}
+
+fn indicator(app: &Rc<App>, req: &RecordRequest, live: Rc<Cell<Phase>>) -> Option<Indicator> {
+    let scr = ui::monitor_named(&req.output.name)?;
+    surface::install_css(&app.theme.borrow());
+    let bar = Toolbar::new(false);
+    let g = bar.group();
+    let dot = PaintArea::new();
+    dot.set_size_request(14, 30);
+    dot.set_can_target(false);
+    let app_w = Rc::downgrade(app);
+    dot.set_draw(move |_, s, w, h| {
+        let Some(app) = app_w.upgrade() else {
+            return;
+        };
+        let t = app.theme.borrow();
+        let c = if live.get() == Phase::Countdown {
+            t.c("dim")
+        } else {
+            t.c("hot")
+        };
+        let r = Rect::new((w - 10.0) / 2.0 + 2.0, (h - 10.0) / 2.0, 10.0, 10.0);
+        draw::fill_rounded(s, &r, 5.0, c);
+    });
+    let label = gtk4::Label::new(Some("0:00"));
+    label.add_css_class("clock");
+    label.set_width_chars(5);
+    g.add(&dot);
+    g.add(&label);
+    let stop = ToolButton::new("check", app.t.rec_stop, "");
+    bar.group().add(&stop.button);
+    let app_s = Rc::downgrade(app);
+    stop.on_click(move || {
+        if let Some(app) = app_s.upgrade() {
+            app.recorder.stop(&app);
+        }
+    });
+
+    let window = surface::layer_window(app, &scr, KeyboardMode::None);
+    let holder = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    for m in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
+        let p = surface::PAD;
+        match m {
+            Edge::Left => holder.set_margin_start(p),
+            Edge::Right => holder.set_margin_end(p),
+            Edge::Top => holder.set_margin_top(p),
+            _ => holder.set_margin_bottom(p),
+        }
+    }
+    holder.append(&bar.root);
+    window.set_child(Some(&holder));
+    let size = surface::measure(&bar.root);
+
+    let area = if req.full {
+        Rect::new(0.0, 0.0, req.output.width, req.output.height)
+    } else {
+        req.area
+    };
+    let (host, at) = match place::beside((req.output.width, req.output.height), &area, size) {
+        Some(p) => (scr, p),
+        None => {
+            let other = surface::others(&req.output.name).into_iter().next()?;
+            let w = f64::from(other.geometry().width());
+            (other, Point::new(((w - size.0) / 2.0).round(), 12.0))
+        }
+    };
+    let pad = f64::from(surface::PAD);
+    window.set_monitor(Some(&host));
+    window.set_anchor(Edge::Top, true);
+    window.set_anchor(Edge::Left, true);
+    window.set_margin(Edge::Top, (at.y - pad).max(0.0) as i32);
+    window.set_margin(Edge::Left, (at.x - pad).max(0.0) as i32);
+    window.present();
+    Some(Indicator {
+        window,
+        dot,
+        label,
+        stop,
+    })
+}
+
+// ---- recorder
+
 #[derive(Default)]
-pub struct Recorder;
+pub struct Recorder {
+    session: RefCell<Option<Rc<Session>>>,
+    epoch: Cell<u64>,
+}
 
 impl Recorder {
     pub fn new() -> Self {
-        Self
+        Self::default()
     }
 
     pub fn busy(&self) -> bool {
-        false
+        self.session.borrow().is_some()
     }
 
-    pub fn start(&self, app: &Rc<App>, _req: RecordRequest) {
-        notify::send(app.t.app_rec, app.t.unavailable, "");
+    fn current(&self) -> Option<Rc<Session>> {
+        self.session.borrow().clone()
     }
 
-    pub fn stop(&self, _app: &Rc<App>) {}
+    fn end(&self) {
+        if let Some(se) = self.session.take() {
+            se.close();
+        }
+    }
+
+    pub fn start(&self, app: &Rc<App>, req: RecordRequest) {
+        if self.busy() {
+            return;
+        }
+        let epoch = self.epoch.get() + 1;
+        self.epoch.set(epoch);
+        let phase = Rc::new(Cell::new(Phase::Countdown));
+        let ind = indicator(app, &req, phase.clone());
+        let delay = req.delay;
+        let se = Rc::new(Session {
+            epoch,
+            req,
+            phase,
+            countdown: Cell::new(delay),
+            elapsed: Cell::new(0),
+            stop_asked: Cell::new(false),
+            pid: Cell::new(None),
+            timer: RefCell::new(None),
+            plan: RefCell::new(None),
+            indicator: ind,
+        });
+        se.sync(app.t);
+        let app_w = Rc::downgrade(app);
+        let id = if delay > 0 {
+            glib::timeout_add_local(Duration::from_secs(1), move || {
+                let Some(app) = app_w.upgrade() else {
+                    return glib::ControlFlow::Break;
+                };
+                let Some(se) = app.recorder.current().filter(|s| s.epoch == epoch) else {
+                    return glib::ControlFlow::Break;
+                };
+                let n = se.countdown.get().saturating_sub(1);
+                se.countdown.set(n);
+                se.sync(app.t);
+                if n > 0 {
+                    return glib::ControlFlow::Continue;
+                }
+                se.timer.take();
+                app.recorder.begin(&app, &se);
+                glib::ControlFlow::Break
+            })
+        } else {
+            glib::timeout_add_local_once(Duration::from_millis(250), move || {
+                let Some(app) = app_w.upgrade() else {
+                    return;
+                };
+                if let Some(se) = app.recorder.current().filter(|s| s.epoch == epoch) {
+                    se.timer.take();
+                    app.recorder.begin(&app, &se);
+                }
+            })
+        };
+        se.timer.replace(Some(id));
+        self.session.replace(Some(se));
+    }
+
+    fn begin(&self, app: &Rc<App>, se: &Rc<Session>) {
+        se.phase.set(Phase::Starting);
+        se.sync(app.t);
+        let config = app.config.borrow().clone();
+        let stamp = files::stamp();
+        let file = if se.req.kind == Kind::Gif {
+            Ok(files::runtime_dir().join(format!("screepy-rec-{stamp}.mp4")))
+        } else {
+            files::videos(&config, app.t).map(|d| files::unique(&d, &stamp, "mp4"))
+        };
+        let file = match file {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("screepy: {e:#}");
+                self.end();
+                notify::send(app.t.app_rec, app.t.rec_failed, "");
+                return;
+            }
+        };
+        let job = Plan {
+            kind: se.req.kind,
+            stamp,
+            file,
+            target: target(&se.req),
+            audio: se.req.audio,
+            config,
+            t: app.t,
+        };
+        se.plan.replace(Some(job.clone()));
+        let epoch = se.epoch;
+        let spawned = std::thread::Builder::new()
+            .name("screepy-record".into())
+            .spawn(move || match record(epoch, &job) {
+                Ok(()) => send(epoch, Event::Exited),
+                Err(e) => {
+                    eprintln!("screepy: {e:#}");
+                    send(epoch, Event::Failed);
+                }
+            });
+        if spawned.is_err() {
+            self.end();
+            notify::send(app.t.app_rec, app.t.rec_failed, "");
+        }
+    }
+
+    pub fn stop(&self, _app: &Rc<App>) {
+        let Some(se) = self.current() else {
+            return;
+        };
+        match se.phase.get() {
+            Phase::Countdown => self.end(),
+            Phase::Starting => se.stop_asked.set(true),
+            Phase::Recording => interrupt(se.pid.get()),
+            Phase::Saving => {}
+        }
+    }
+
+    fn event(&self, app: &Rc<App>, epoch: u64, ev: Event) {
+        let Some(se) = self.current().filter(|s| s.epoch == epoch) else {
+            return;
+        };
+        let t = app.t;
+        match ev {
+            Event::Started(pid) => {
+                se.pid.set(Some(pid));
+                se.phase.set(Phase::Recording);
+                se.sync(t);
+                if se.stop_asked.get() {
+                    interrupt(Some(pid));
+                    return;
+                }
+                let se_w = Rc::downgrade(&se);
+                let id = glib::timeout_add_local(Duration::from_secs(1), move || {
+                    let Some(se) = se_w.upgrade() else {
+                        return glib::ControlFlow::Break;
+                    };
+                    if se.phase.get() != Phase::Recording {
+                        return glib::ControlFlow::Break;
+                    }
+                    se.elapsed.set(se.elapsed.get() + 1);
+                    se.sync(t);
+                    glib::ControlFlow::Continue
+                });
+                se.timer.replace(Some(id));
+            }
+            Event::Exited => {
+                se.stop_timer();
+                se.pid.set(None);
+                se.phase.set(Phase::Saving);
+                se.sync(t);
+                let Some(job) = se.plan.borrow().clone() else {
+                    self.end();
+                    return;
+                };
+                let app = app.clone();
+                glib::spawn_future_local(async move {
+                    let done = gio::spawn_blocking(move || finish(&job)).await;
+                    app.recorder.end();
+                    match done {
+                        Ok(Ok((file, thumb))) => {
+                            let kind = se.req.kind;
+                            let mut r = ShotResult::new(if kind == Kind::Gif {
+                                ResultKind::Gif
+                            } else {
+                                ResultKind::Video
+                            });
+                            r.image = thumb;
+                            r.file = Some(file);
+                            r.what = format!("{} · {}", t.kind(kind), files::clock());
+                            r.dims = clock(se.elapsed.get());
+                            r.area = Some(Area {
+                                output: se.req.output.name.clone(),
+                                rect: se.req.area,
+                            });
+                            app.card.show(&app, r);
+                        }
+                        Ok(Err(e)) => {
+                            eprintln!("screepy: {e:#}");
+                            notify::send(t.app_rec, t.rec_failed, "");
+                        }
+                        Err(_) => notify::send(t.app_rec, t.rec_failed, ""),
+                    }
+                });
+            }
+            Event::Failed => {
+                self.end();
+                notify::send(t.app_rec, t.rec_failed, "");
+            }
+        }
+    }
+}
+
+fn interrupt(pid: Option<u32>) {
+    let Some(pid) = pid
+        .and_then(|p| i32::try_from(p).ok())
+        .and_then(rustix::process::Pid::from_raw)
+    else {
+        return;
+    };
+    if let Err(e) = rustix::process::kill_process(pid, rustix::process::Signal::INT) {
+        eprintln!("screepy: cannot stop the recorder: {e}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn req(full: bool, k: f64) -> RecordRequest {
+        RecordRequest {
+            kind: Kind::Video,
+            output: OutputInfo {
+                name: "DP-2".into(),
+                x: 1920.0,
+                y: 0.0,
+                width: 1920.0,
+                height: 1080.0,
+            },
+            area: Rect::new(100.5, 50.0, 301.0, 201.0),
+            crop: PixelRect {
+                x: 201,
+                y: 100,
+                w: 603,
+                h: 403,
+            },
+            k,
+            full,
+            delay: 0,
+            audio: true,
+        }
+    }
+
+    #[test]
+    fn target_is_global_and_even() {
+        assert_eq!(target(&req(false, 2.0)), ["-g", "2021,50 302x202"]);
+        assert_eq!(target(&req(true, 2.0)), ["-o", "DP-2"]);
+    }
+
+    #[test]
+    fn recorder_arguments_match_the_reference() {
+        let a = wf_args(
+            &["-g".into(), "0,0 10x10".into()],
+            60,
+            20,
+            Some("alsa_output.usb"),
+            Path::new("/v/a.mp4"),
+        );
+        assert_eq!(
+            a.join(" "),
+            "-y -g 0,0 10x10 -r 60 --audio-backend=pipewire --audio=alsa_output.usb.monitor \
+             -c libx264 -p preset=veryfast -p crf=20 -x yuv420p -f /v/a.mp4"
+        );
+        let b = wf_args(&["-o".into(), "DP-1".into()], 15, 23, None, Path::new("x.mp4"));
+        assert!(!b.iter().any(|s| s.starts_with("--audio")));
+        assert!(b.contains(&"crf=23".to_owned()));
+    }
+
+    #[test]
+    fn gif_filter_uses_palette() {
+        assert_eq!(
+            gif_filter(15, 960),
+            "fps=15,scale='min(960,iw)':-2:flags=lanczos,split[a][b];[a]palettegen=stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4"
+        );
+    }
+
+    #[test]
+    fn finds_the_default_sink_and_its_target() {
+        let wpctl = "id 52, type PipeWire:Interface:Node\n    alsa.card = \"1\"\n  * node.name = \"effect_input.eq\"\n    node.nick = \"x\"\n";
+        assert_eq!(sink_name(wpctl).as_deref(), Some("effect_input.eq"));
+        assert_eq!(sink_name("nothing here"), None);
+        let dump = r#"[
+            {"type":"PipeWire:Interface:Client","info":{"props":{"node.name":"effect_input.eq.out"}}},
+            {"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"other"}}},
+            {"type":"PipeWire:Interface:Node","info":{"props":{"node.name":"effect_input.eq.out","target.object":"alsa_output.pci"}}}
+        ]"#;
+        assert_eq!(
+            sink_target(dump, "effect_input.eq").as_deref(),
+            Some("alsa_output.pci")
+        );
+        assert_eq!(sink_target(dump, "missing"), None);
+        assert_eq!(sink_target("not json", "x"), None);
+    }
+
+    #[test]
+    fn clock_pads_seconds() {
+        assert_eq!(clock(0), "0:00");
+        assert_eq!(clock(65), "1:05");
+        assert_eq!(clock(600), "10:00");
+    }
 }
