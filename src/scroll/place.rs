@@ -75,10 +75,7 @@ mod tests {
     #[test]
     fn falls_back_left_then_below_then_above() {
         let right = Rect::new(400.0, 1000.0, 1500.0, 70.0);
-        assert_eq!(
-            beside(SCREEN, &right, BAR),
-            Some(Point::new(350.0, 902.0))
-        );
+        assert_eq!(beside(SCREEN, &right, BAR), Some(Point::new(350.0, 902.0)));
         let wide = Rect::new(20.0, 100.0, 1880.0, 500.0);
         assert_eq!(beside(SCREEN, &wide, BAR), Some(Point::new(1862.0, 612.0)));
         let low = Rect::new(20.0, 500.0, 1880.0, 560.0);

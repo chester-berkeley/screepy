@@ -167,6 +167,15 @@ the text. Replace it with the selectable text layer (an `OverlayLayer` with
 - `Recorder::{busy, start(app, RecordRequest), stop}`; `screepy open|record|gif` while
   busy stops it (as in the reference). Use `files::videos`, wf-recorder and ffmpeg with
   the reference arguments; deliver with `ShotResult { kind: Video | Gif, .. }`.
+- Implemented in `src/scroll/stitch.rs` (pure stitcher: `Stitch::push`, `preview`,
+  `into_image`), `src/scroll/place.rs` (control placement: beside, other monitor or
+  narrowed region), `src/scroll/surface.rs` (layer windows, shadow padding with an
+  input region limited to the bars, click-through outline), `src/scroll/mod.rs`
+  (capture loop on a worker thread with `capture::grab_unparked`, control surface) and
+  `src/record/mod.rs` (countdown, wf-recorder child stopped with SIGINT, GIF palette
+  pass, thumbnail, indicator with elapsed time and stop button). Worker threads post
+  events back with `MainContext::invoke`, tagged with an epoch so stale events are
+  dropped.
 
 ### Config, theme, i18n, packaging (feature E)
 

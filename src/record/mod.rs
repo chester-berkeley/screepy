@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use gtk4::{gio, glib, prelude::*};
-use gtk4_layer_shell::{Edge, KeyboardMode, LayerShell};
+use gtk4_layer_shell::{KeyboardMode, LayerShell};
 
 use crate::app::{self, App};
 use crate::compositor::OutputInfo;
@@ -287,19 +287,18 @@ impl Session {
                 Tone::Danger,
                 t.cancel,
             ),
-            Phase::Starting | Phase::Recording => (
-                clock(self.elapsed.get()),
-                "check",
-                Tone::Accent,
-                t.rec_stop,
-            ),
+            Phase::Starting | Phase::Recording => {
+                (clock(self.elapsed.get()), "check", Tone::Accent, t.rec_stop)
+            }
             Phase::Saving => (t.rec_saving.to_owned(), "check", Tone::Accent, t.rec_stop),
         };
         ind.label.set_text(&text);
         ind.stop.set_icon(icon);
         ind.stop.set_tone(tone);
         ind.stop.set_tip(tip, "");
-        ind.stop.button.set_sensitive(self.phase.get() != Phase::Saving);
+        ind.stop
+            .button
+            .set_sensitive(self.phase.get() != Phase::Saving);
         ind.dot.queue_draw();
     }
 
@@ -354,18 +353,7 @@ fn indicator(app: &Rc<App>, req: &RecordRequest, live: Rc<Cell<Phase>>) -> Optio
     });
 
     let window = surface::layer_window(app, &scr, KeyboardMode::None);
-    let holder = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    for m in [Edge::Left, Edge::Right, Edge::Top, Edge::Bottom] {
-        let p = surface::PAD;
-        match m {
-            Edge::Left => holder.set_margin_start(p),
-            Edge::Right => holder.set_margin_end(p),
-            Edge::Top => holder.set_margin_top(p),
-            _ => holder.set_margin_bottom(p),
-        }
-    }
-    holder.append(&bar.root);
-    window.set_child(Some(&holder));
+    window.set_child(Some(&bar.root));
     let size = surface::measure(&bar.root);
 
     let area = if req.full {
@@ -373,20 +361,30 @@ fn indicator(app: &Rc<App>, req: &RecordRequest, live: Rc<Cell<Phase>>) -> Optio
     } else {
         req.area
     };
-    let (host, at) = match place::beside((req.output.width, req.output.height), &area, size) {
-        Some(p) => (scr, p),
+    let screen = (req.output.width, req.output.height);
+    let (host, at, screen) = match place::beside(screen, &area, size) {
+        Some(p) => (scr, p, screen),
         None => {
-            let other = surface::others(&req.output.name).into_iter().next()?;
-            let w = f64::from(other.geometry().width());
-            (other, Point::new(((w - size.0) / 2.0).round(), 12.0))
+            let Some(other) = surface::others(&req.output.name).into_iter().next() else {
+                window.destroy();
+                return None;
+            };
+            let g = other.geometry();
+            let (w, h) = (f64::from(g.width()), f64::from(g.height()));
+            (
+                other,
+                Point::new(((w - size.0) / 2.0).round(), 12.0),
+                (w, h),
+            )
         }
     };
-    let pad = f64::from(surface::PAD);
     window.set_monitor(Some(&host));
-    window.set_anchor(Edge::Top, true);
-    window.set_anchor(Edge::Left, true);
-    window.set_margin(Edge::Top, (at.y - pad).max(0.0) as i32);
-    window.set_margin(Edge::Left, (at.x - pad).max(0.0) as i32);
+    surface::put(
+        &window,
+        &bar.root,
+        surface::frame_for(screen, at.x, at.y, size.0, size.1),
+    );
+    surface::input_only(&window, vec![bar.root.clone().upcast()]);
     window.present();
     Some(Indicator {
         window,
@@ -671,7 +669,13 @@ mod tests {
             "-y -g 0,0 10x10 -r 60 --audio-backend=pipewire --audio=alsa_output.usb.monitor \
              -c libx264 -p preset=veryfast -p crf=20 -x yuv420p -f /v/a.mp4"
         );
-        let b = wf_args(&["-o".into(), "DP-1".into()], 15, 23, None, Path::new("x.mp4"));
+        let b = wf_args(
+            &["-o".into(), "DP-1".into()],
+            15,
+            23,
+            None,
+            Path::new("x.mp4"),
+        );
         assert!(!b.iter().any(|s| s.starts_with("--audio")));
         assert!(b.contains(&"crf=23".to_owned()));
     }

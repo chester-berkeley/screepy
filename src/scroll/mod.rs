@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
 use gtk4::{gdk, glib, gsk, prelude::*};
-use gtk4_layer_shell::{Edge, KeyboardMode, LayerShell};
+use gtk4_layer_shell::{KeyboardMode, LayerShell};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{ImageEncoder, RgbImage, RgbaImage};
 
@@ -44,9 +44,16 @@ const DONE: u8 = 1;
 const CANCEL: u8 = 2;
 
 enum Event {
-    Frame { rows: u32, preview: Option<RgbaImage> },
+    Frame {
+        rows: u32,
+        preview: Option<RgbaImage>,
+    },
     State(Step),
-    Saved { path: PathBuf, w: u32, h: u32 },
+    Saved {
+        path: PathBuf,
+        w: u32,
+        h: u32,
+    },
     Failed,
 }
 
@@ -213,8 +220,11 @@ impl Session {
             _ => status.to_owned(),
         };
         self.state.set_active(!saving);
-        self.state
-            .set_tone(if self.lost() { Tone::Danger } else { Tone::Plain });
+        self.state.set_tone(if self.lost() {
+            Tone::Danger
+        } else {
+            Tone::Plain
+        });
         self.state.set_tip(status, "");
         self.check.button.set_sensitive(!saving);
         self.close.button.set_sensitive(!saving);
@@ -249,7 +259,12 @@ fn thumb_area(app: &Rc<App>, preview: Rc<RefCell<Option<gdk::Texture>>>) -> Pain
             return;
         };
         let t = app.theme.borrow();
-        let r = Rect::new((w - (t.m.btn - 4.0)) / 2.0, (h - 48.0) / 2.0, t.m.btn - 4.0, 48.0);
+        let r = Rect::new(
+            (w - (t.m.btn - 4.0)) / 2.0,
+            (h - 48.0) / 2.0,
+            t.m.btn - 4.0,
+            48.0,
+        );
         s.push_rounded_clip(&draw::rounded(r.x, r.y, r.w, r.h, t.m.radius_sm));
         draw::fill(s, &r, t.c("ground"));
         if let Some(tex) = preview.borrow().as_ref() {
@@ -344,7 +359,6 @@ impl Scroller {
         let g = bar.group();
         let state = ToolButton::new("scroll", t.scroll_down, "");
         state.set_active(true);
-        state.button.set_can_target(false);
         let check = ToolButton::new("check", t.tip("check"), "Enter");
         check.set_tone(Tone::Accent);
         let close = ToolButton::new("close", t.tip("close"), "Esc");
@@ -358,10 +372,6 @@ impl Scroller {
 
         let control = surface::layer_window(app, &scr, KeyboardMode::OnDemand);
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        row.set_margin_start(surface::PAD);
-        row.set_margin_end(surface::PAD);
-        row.set_margin_top(surface::PAD);
-        row.set_margin_bottom(surface::PAD);
         row.append(&bar.root);
         control.set_child(Some(&row));
         let bar_size = surface::measure(&bar.root);
@@ -376,7 +386,7 @@ impl Scroller {
         .iter()
         .map(|s| {
             pill.set_text(s);
-            surface::measure(&pill).0
+            surface::measure(&pill).0.ceil()
         })
         .fold(0.0, f64::max);
         pill.set_text(t.scroll_down);
@@ -399,26 +409,32 @@ impl Scroller {
             || lx >= area.right() + 2.0
             || py + 22.0 <= area.y - 2.0
             || py >= area.bottom() + 2.0;
-        pill.set_visible(outside && clear && lx >= 8.0);
-        if fits {
-            row.append(&pill);
+        let shown = outside && clear && lx >= 8.0;
+        let (x0, cw) = if !shown {
+            (spot.x, bar_size.0)
         } else {
-            row.prepend(&pill);
-        }
+            let slot = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+            slot.set_size_request(pill_w as i32, -1);
+            slot.set_valign(gtk4::Align::Start);
+            pill.set_hexpand(true);
+            slot.append(&pill);
+            if fits {
+                pill.set_halign(gtk4::Align::Start);
+                row.append(&slot);
+            } else {
+                pill.set_halign(gtk4::Align::End);
+                row.prepend(&slot);
+            }
+            (spot.x.min(lx), bar_size.0 + 8.0 + pill_w)
+        };
+        pill.set_visible(shown);
         control.set_monitor(Some(&lay.host));
-        let pad = f64::from(surface::PAD);
-        control.set_anchor(Edge::Top, true);
-        control.set_margin(Edge::Top, (spot.y - pad).clamp(0.0, hh) as i32);
-        if fits {
-            control.set_anchor(Edge::Left, true);
-            control.set_margin(Edge::Left, (spot.x - pad).max(0.0) as i32);
-        } else {
-            control.set_anchor(Edge::Right, true);
-            control.set_margin(
-                Edge::Right,
-                (hw - spot.x - bar_size.0 - pad).max(0.0) as i32,
-            );
-        }
+        let frame_at = surface::frame_for((hw, hh), x0, spot.y, cw, bar_size.1.max(30.0));
+        surface::put(&control, &row, frame_at);
+        surface::input_only(
+            &control,
+            vec![bar.root.clone().upcast(), pill.clone().upcast()],
+        );
 
         let outline = surface::layer_window(app, &scr, KeyboardMode::None);
         surface::fullscreen(&outline);
