@@ -74,6 +74,8 @@ pub struct Strings {
     pub pictures_dir: &'static str,
     pub videos_dir: &'static str,
     pub unavailable: &'static str,
+    pub rec_stop: &'static str,
+    pub rec_saving: &'static str,
 }
 
 impl Strings {
@@ -263,6 +265,8 @@ pub static EN: Strings = Strings {
     pictures_dir: "Screenshots",
     videos_dir: "Screen Recordings",
     unavailable: "This feature is not available yet",
+    rec_stop: "Stop recording",
+    rec_saving: "Saving…",
 };
 
 // ---- turkish
@@ -398,6 +402,8 @@ pub static TR: Strings = Strings {
     pictures_dir: "Ekran Görüntüleri",
     videos_dir: "Ekran Kayıtları",
     unavailable: "Bu özellik henüz kullanılamıyor",
+    rec_stop: "Kaydı durdur",
+    rec_saving: "Kaydediliyor…",
 };
 
 #[cfg(test)]
