@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod compositor;
 pub mod config;
 pub mod deliver;
+pub mod desk;
 pub mod editor;
 pub mod files;
 pub mod geom;
