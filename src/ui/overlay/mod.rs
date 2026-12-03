@@ -350,6 +350,16 @@ impl Overlay {
         self.queue_draw();
     }
 
+    pub fn replace_layer(
+        &self,
+        layer: Option<Rc<dyn OverlayLayer>>,
+    ) -> Option<Rc<dyn OverlayLayer>> {
+        let old = self.0.layer.replace(layer);
+        self.sync_bar();
+        self.queue_draw();
+        old
+    }
+
     pub fn set_chrome_visible(&self, on: bool) {
         self.0.bar.root.set_visible(on);
     }
