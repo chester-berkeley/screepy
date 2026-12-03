@@ -5,7 +5,9 @@ use gtk4::{gsk, prelude::*};
 
 use super::draw;
 use super::paint::PaintArea;
+use crate::geom::Rect;
 use crate::icons;
+use crate::theme::{Color, Theme};
 
 // ---- icon
 
@@ -228,4 +230,176 @@ pub fn pill_label(text: &str) -> gtk4::Label {
     let l = gtk4::Label::new(Some(text));
     l.add_css_class("pill");
     l
+}
+
+// ---- colour swatch
+
+#[derive(Clone)]
+struct SwatchState {
+    color: Color,
+    on: bool,
+    icon: Option<(String, Color)>,
+}
+
+#[derive(Clone)]
+pub struct Swatch {
+    pub button: gtk4::Button,
+    area: PaintArea,
+    state: Rc<RefCell<SwatchState>>,
+}
+
+impl Swatch {
+    pub fn new(theme: &Theme, color: Color, tip: &str, keys: &str) -> Self {
+        let button = gtk4::Button::new();
+        button.add_css_class("swatch");
+        button.set_focusable(false);
+        button.set_focus_on_click(false);
+        button.set_cursor_from_name(Some("pointer"));
+        let m = &theme.m;
+        let area = PaintArea::new();
+        area.set_size_request((m.swatch + 10.0) as i32, m.btn as i32);
+        area.set_can_target(false);
+        button.set_child(Some(&area));
+        let state = Rc::new(RefCell::new(SwatchState {
+            color,
+            on: false,
+            icon: None,
+        }));
+        let st = state.clone();
+        let (size, radius) = (m.swatch, m.radius_sm);
+        let ring = theme.c("swatchRing");
+        let edge = theme.c("swatchEdge");
+        let b = button.downgrade();
+        area.set_draw(move |w, s, width, height| {
+            let st = st.borrow();
+            let flags = b
+                .upgrade()
+                .map_or(gtk4::StateFlags::NORMAL, |b| b.state_flags());
+            let (cx, cy) = (width / 2.0, height / 2.0);
+            if st.on {
+                let o = size + 6.0;
+                let r = Rect::new(cx - o / 2.0, cy - o / 2.0, o, o);
+                draw::border(s, &r, radius + 3.0, 1.5, ring);
+            }
+            let scale = if flags.contains(gtk4::StateFlags::ACTIVE) {
+                0.88
+            } else if flags.contains(gtk4::StateFlags::PRELIGHT) && !st.on {
+                1.1
+            } else {
+                1.0
+            };
+            let z = size * scale;
+            let r = Rect::new(cx - z / 2.0, cy - z / 2.0, z, z);
+            draw::fill_rounded(s, &r, radius, st.color);
+            draw::border(s, &r, radius, 1.0, edge);
+            if let Some((name, tint)) = &st.icon {
+                let px = (12.0 * f64::from(w.scale_factor())).ceil() as u32;
+                if let Some(tex) = icons::texture(name, px) {
+                    let bounds = draw::rect(cx - 6.0, cy - 6.0, 12.0, 12.0);
+                    s.push_mask(gsk::MaskMode::Alpha);
+                    s.append_texture(&tex, &bounds);
+                    s.pop();
+                    s.append_color(&tint.rgba(), &bounds);
+                    s.pop();
+                }
+            }
+        });
+        let a = area.clone();
+        button.connect_state_flags_changed(move |_, _| a.queue_draw());
+        attach_tip(&button, tip, keys);
+        Self {
+            button,
+            area,
+            state,
+        }
+    }
+
+    pub fn set(&self, color: Color, on: bool) {
+        let mut st = self.state.borrow_mut();
+        if st.color != color || st.on != on {
+            st.color = color;
+            st.on = on;
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn set_icon(&self, name: &str, tint: Color) {
+        let mut st = self.state.borrow_mut();
+        let next = Some((name.to_owned(), tint));
+        if st.icon != next {
+            st.icon = next;
+            self.area.queue_draw();
+        }
+    }
+
+    pub fn on_click<F: Fn() + 'static>(&self, f: F) {
+        self.button.connect_clicked(move |_| f());
+    }
+}
+
+// ---- stroke size dots
+
+#[derive(Clone)]
+pub struct SizeDots {
+    pub root: gtk4::Box,
+    cells: Vec<(gtk4::Button, PaintArea)>,
+    color: Rc<RefCell<Color>>,
+}
+
+impl SizeDots {
+    pub fn new(theme: &Theme, sizes: &[f64], tip: &str) -> Self {
+        let root = gtk4::Box::new(gtk4::Orientation::Horizontal, theme.m.gap as i32);
+        let color = Rc::new(RefCell::new(theme.c("text")));
+        let edge = theme.c("swatchEdge");
+        let btn = theme.m.btn;
+        let cells = sizes
+            .iter()
+            .map(|&size| {
+                let button = gtk4::Button::new();
+                button.add_css_class("tool");
+                button.add_css_class("dot");
+                button.set_focusable(false);
+                button.set_focus_on_click(false);
+                button.set_cursor_from_name(Some("pointer"));
+                let area = PaintArea::new();
+                area.set_size_request((btn - 4.0) as i32, btn as i32);
+                area.set_can_target(false);
+                let c = color.clone();
+                area.set_draw(move |_, s, width, height| {
+                    let d = (btn - 12.0).min(3.0 + size * 1.25);
+                    let r = Rect::new((width - d) / 2.0, (height - d) / 2.0, d, d);
+                    draw::fill_rounded(s, &r, d / 2.0, *c.borrow());
+                    draw::border(s, &r, d / 2.0, 1.0, edge);
+                });
+                button.set_child(Some(&area));
+                attach_tip(&button, &format!("{tip} · {size} px"), "[ ]");
+                root.append(&button);
+                (button, area)
+            })
+            .collect();
+        Self { root, cells, color }
+    }
+
+    pub fn set(&self, current: usize, color: Color) {
+        let changed = *self.color.borrow() != color;
+        self.color.replace(color);
+        for (i, (b, a)) in self.cells.iter().enumerate() {
+            if i == current {
+                b.add_css_class("active");
+            } else {
+                b.remove_css_class("active");
+            }
+            if changed {
+                a.queue_draw();
+            }
+        }
+    }
+
+    pub fn on_pick<F: Fn(usize) + 'static>(&self, f: F) {
+        let f = Rc::new(f);
+        for (i, (b, _)) in self.cells.iter().enumerate() {
+            let f = f.clone();
+            b.connect_clicked(move |_| f(i));
+        }
+    }
 }

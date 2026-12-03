@@ -143,6 +143,15 @@ annotation toolbar; finish with `overlay.deliver_photo(flattened, copy_only)`, p
 `app.pins.add(...)`, OCR with `ocr::open(overlay, rect)` (the OCR layer should return to
 editing on Esc when opened from the editor).
 
+Implemented: `editor/mark.rs` (pure mark model, hit testing, snapping, selection edges,
+undo history), `editor/render.rs` (GSK drawing of marks, pixelate cache, flatten at device
+resolution through the window's renderer), `editor/bar.rs` (edit toolbar, full / compact /
+stacked layout, colour popover, placement below / above / inside the selection) and
+`editor/mod.rs` (the `Editor` overlay layer). The editor takes every canvas pointer event
+and resizes or moves the selection itself (7 px edge band, like the reference). If another
+layer replaces it and later puts it back with `set_layer`, it re-attaches its widgets on the
+next paint, so an OCR layer can restore editing by re-installing the previous layer.
+
 ### OCR (feature B): `src/ocr/`, `src/qr.rs`
 
 `ocr::open(&Overlay, Rect)` currently recognises the area with `tesseract` and copies
