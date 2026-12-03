@@ -145,9 +145,15 @@ editing on Esc when opened from the editor).
 
 ### OCR (feature B): `src/ocr/`, `src/qr.rs`
 
-`ocr::open(&Overlay, Rect)` currently recognises the area with `tesseract` and copies
-the text. Replace it with the selectable text layer (an `OverlayLayer` with
-`wants_pointer` true, TSV word boxes, line grouping). `qr::scan` is complete.
+`ocr::open(&Overlay, Rect)` installs the selectable text layer (`ocr::Reader`) over the
+given area. If a layer is already installed (the editor), it is kept aside with
+`Overlay::replace_layer` (no detach), its stage widgets are hidden and its snapshot is
+still drawn underneath; Esc or the close button puts it back. Without a parent layer Esc
+cancels the overlay. Copy / Copy all closes the overlay and shows a `ResultKind::Text`
+card. Pipeline: `ocr::engine` (crop, greyscale, invert dark crops, upscale ×3/×2,
+`tesseract --psm 3 … tsv`, killable `Job`) and `ocr::model` (pure TSV parsing, line
+grouping in reading order, column split on gaps > 2.5× median word height, hit testing,
+selection text). `qr::scan` is complete.
 
 ### Result card, pins, clipboard (feature C): `src/result_card/`, `src/pins/`, `src/clipboard.rs`
 
