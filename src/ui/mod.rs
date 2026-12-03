@@ -1,4 +1,6 @@
+pub mod anim;
 pub mod draw;
+pub mod kit;
 pub mod overlay;
 pub mod paint;
 pub mod widgets;

@@ -45,21 +45,24 @@ target/debug/screepy quit
 | `src/i18n.rs` | `Strings` tables, English and Turkish, picked from `LC_ALL`/`LC_MESSAGES`/`LANG` |
 | `src/icons.rs` | Embedded SVG icons (`assets/icons`), rendered with resvg, cached textures |
 | `src/files.rs` | Pictures/Videos folders, timestamps, PNG encoding, `file://` URIs |
-| `src/clipboard.rs` | wl-clipboard-rs copy helpers, `snapshot`/`restore` hooks |
+| `src/clipboard.rs` | wl-clipboard-rs copy helpers, `copy_path` by extension, `snapshot`/`restore`/`discard` (previous clipboard kept in `$XDG_RUNTIME_DIR/screepy-clip/`) |
+| `src/desk.rs` | Desktop integration: open, show in folder (FileManager1, `xdg-open` fallback), portal FileChooser save dialog |
 | `src/notify.rs` | `notify-send` wrapper |
 | `src/deliver.rs` | Save + copy + show result for photos (plain, copy-only, delayed, full screen) |
 | `src/qr.rs` | QR scan with `zbarimg`, scratch images in `$XDG_RUNTIME_DIR` |
 | `src/ui/paint.rs` | `PaintArea`: a widget that draws with a `GtkSnapshot` closure |
 | `src/ui/draw.rs` | Snapshot helpers: rects, borders, shadows, panel, scrim, selection frame, pill, text |
 | `src/ui/widgets.rs` | `Icon`, `ToolButton`, `Toolbar`, `ToolGroup`, `attach_tip`, `pill_label` |
+| `src/ui/anim.rs` | `Anim` (timed easing), `Timer` (restartable one-shot), easing curves |
+| `src/ui/kit.rs` | Full-screen click-through layer windows, input regions, RGBA textures, CSS for pins/card/menu |
 | `src/ui/overlay/` | Capture overlay: `Overlay`, `OverlayLayer` trait, capture bar, frame/scrim/loupe drawing |
 | `src/editor/` | Annotation editor hook (feature A) |
 | `src/ocr/` | Text recognition hook (feature B) |
-| `src/result_card/` | `ResultCard` (feature C) |
-| `src/pins/` | `Pins` (feature C) |
+| `src/result_card/` | `ResultCard`: thumbnail card bottom-right, actions, auto-hide, swipe gestures, drag-out (`thumb.rs`: crop and size) |
+| `src/pins/` | `Pins`: one click-through layer per output (`layer.rs`), context menu (`menu.rs`), placement maths (`place.rs`), PNG/GIF decoding (`load.rs`) |
 | `src/scroll/` | `Scroller` (feature D) |
 | `src/record/` | `Recorder` (feature D) |
-| `examples/vpointer.rs` | Dev tool: drives a virtual pointer for live tests |
+| `examples/vpointer.rs` | Dev tool: drives a virtual pointer for live tests (move, click, rclick, mclick, dclick, scroll, drag) |
 
 ## Data flow
 

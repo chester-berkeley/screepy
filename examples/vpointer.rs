@@ -28,7 +28,9 @@ delegate_noop!(State: manager::ZwlrVirtualPointerManagerV1);
 delegate_noop!(State: vp::ZwlrVirtualPointerV1);
 
 fn usage() -> ! {
-    eprintln!("usage: vpointer <layout-w> <layout-h> move X Y | click X Y | drag X1 Y1 X2 Y2");
+    eprintln!(
+        "usage: vpointer <layout-w> <layout-h> move X Y | click|rclick|mclick|dclick X Y | scroll|scrollup X Y N | drag X1 Y1 X2 Y2"
+    );
     std::process::exit(64)
 }
 
@@ -81,6 +83,38 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             p.button(now(), BTN_LEFT, wl_pointer::ButtonState::Released);
             p.frame();
+        }
+        ("rclick" | "mclick" | "dclick", [x, y]) => {
+            go(*x, *y, &mut queue)?;
+            let (btn, times) = match verb.as_str() {
+                "rclick" => (BTN_LEFT + 1, 1),
+                "mclick" => (BTN_LEFT + 2, 1),
+                _ => (BTN_LEFT, 2),
+            };
+            for _ in 0..times {
+                p.button(now(), btn, wl_pointer::ButtonState::Pressed);
+                p.frame();
+                p.button(now(), btn, wl_pointer::ButtonState::Released);
+                p.frame();
+                queue.roundtrip(&mut state)?;
+                std::thread::sleep(Duration::from_millis(40));
+            }
+        }
+        ("scroll" | "scrollup", [x, y, n]) => {
+            go(*x, *y, &mut queue)?;
+            let sign = if verb == "scroll" { 1.0 } else { -1.0 };
+            for _ in 0..*n {
+                p.axis_source(wl_pointer::AxisSource::Wheel);
+                p.axis_discrete(
+                    now(),
+                    wl_pointer::Axis::VerticalScroll,
+                    sign * 15.0,
+                    sign as i32,
+                );
+                p.frame();
+                queue.roundtrip(&mut state)?;
+                std::thread::sleep(Duration::from_millis(30));
+            }
         }
         _ => usage(),
     }
