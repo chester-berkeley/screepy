@@ -2,6 +2,10 @@
 name = "screepy"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.88"
+description = "Screenshot, screen recording, OCR and QR tool for Hyprland, Sway and other layer-shell Wayland compositors"
+license = "MIT"
+repository = "https://github.com/erencanucarr/screepy"
 
 [dependencies]
 anyhow = "1.0.105"

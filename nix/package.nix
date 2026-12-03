@@ -1,8 +1,10 @@
 {
   lib,
+  stdenv,
   rustPlatform,
   pkg-config,
   wrapGAppsHook4,
+  installShellFiles,
   gtk4,
   gtk4-layer-shell,
   wayland,
@@ -21,23 +23,31 @@
   ffmpeg,
   xdg-utils,
   ocrLanguages ? [ "eng" ],
+  withOcr ? true,
+  withQr ? true,
+  withRecording ? true,
+  withGrim ? true,
+  withWlClipboard ? true,
 }:
 
 let
+  cargo = lib.importTOML ../Cargo.toml;
   runtime = [
-    grim
-    wl-clipboard
     libnotify
-    (tesseract.override { enableLanguages = ocrLanguages; })
-    zbar
+    xdg-utils
+  ]
+  ++ lib.optional withGrim grim
+  ++ lib.optional withWlClipboard wl-clipboard
+  ++ lib.optional withOcr (tesseract.override { enableLanguages = ocrLanguages; })
+  ++ lib.optional withQr zbar
+  ++ lib.optionals withRecording [
     wf-recorder
     ffmpeg
-    xdg-utils
   ];
 in
 rustPlatform.buildRustPackage {
-  pname = "screepy";
-  version = "0.1.0";
+  pname = cargo.package.name;
+  inherit (cargo.package) version;
 
   src = lib.fileset.toSource {
     root = ../.;
@@ -46,6 +56,7 @@ rustPlatform.buildRustPackage {
       ../Cargo.lock
       ../src
       ../assets
+      ../examples
       ../LICENSE
     ];
   };
@@ -55,6 +66,7 @@ rustPlatform.buildRustPackage {
   nativeBuildInputs = [
     pkg-config
     wrapGAppsHook4
+    installShellFiles
   ];
 
   buildInputs = [
@@ -75,6 +87,14 @@ rustPlatform.buildRustPackage {
 
   postInstall = ''
     install -Dm644 LICENSE $out/share/licenses/screepy/LICENSE
+  ''
+  + lib.optionalString (stdenv.buildPlatform.canExecute stdenv.hostPlatform) ''
+    $out/bin/screepy manpage man
+    installManPage man/*.1
+    installShellCompletion --cmd screepy \
+      --bash <($out/bin/screepy completions bash) \
+      --fish <($out/bin/screepy completions fish) \
+      --zsh <($out/bin/screepy completions zsh)
   '';
 
   meta = {
