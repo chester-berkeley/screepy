@@ -1,0 +1,159 @@
+mod client;
+mod server;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::shot::{Kind, Mode};
+
+pub use client::send;
+pub use server::{listen, remove_socket};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "kebab-case")]
+pub enum Command {
+    Open { kind: Kind },
+    Screen,
+    Stop,
+    Cancel,
+    Capture,
+    Mode { mode: Mode },
+    Pin { path: PathBuf },
+    UnpinAll,
+    RestoreClipboard,
+    Ping,
+    Quit,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reply {
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub error: String,
+}
+
+impl Reply {
+    pub fn ok() -> Self {
+        Self {
+            ok: true,
+            error: String::new(),
+        }
+    }
+
+    pub fn err(error: impl Into<String>) -> Self {
+        Self {
+            ok: false,
+            error: error.into(),
+        }
+    }
+}
+
+pub enum Invocation {
+    Daemon,
+    Send(Command),
+    Help,
+}
+
+pub fn socket_path() -> PathBuf {
+    let run = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    let display = std::env::var("WAYLAND_DISPLAY").unwrap_or_else(|_| "wayland-0".into());
+    let display = display.rsplit('/').next().unwrap_or("wayland-0").to_owned();
+    run.join(format!("screepy-{display}.sock"))
+}
+
+pub fn parse_args(args: &[String]) -> Result<Invocation, String> {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let open = |kind| Ok(Invocation::Send(Command::Open { kind }));
+    match words.as_slice() {
+        ["daemon"] => Ok(Invocation::Daemon),
+        ["open"] => open(Kind::Photo),
+        ["scroll"] => open(Kind::Scroll),
+        ["record"] => open(Kind::Video),
+        ["gif"] => open(Kind::Gif),
+        ["text"] => open(Kind::Text),
+        ["qr"] => open(Kind::Qr),
+        ["screen"] => Ok(Invocation::Send(Command::Screen)),
+        ["stop"] => Ok(Invocation::Send(Command::Stop)),
+        ["cancel"] => Ok(Invocation::Send(Command::Cancel)),
+        ["capture"] => Ok(Invocation::Send(Command::Capture)),
+        ["unpin-all"] => Ok(Invocation::Send(Command::UnpinAll)),
+        ["restore-clipboard"] => Ok(Invocation::Send(Command::RestoreClipboard)),
+        ["ping"] => Ok(Invocation::Send(Command::Ping)),
+        ["quit"] => Ok(Invocation::Send(Command::Quit)),
+        ["mode", m] => {
+            let mode = match *m {
+                "region" | "0" => Mode::Region,
+                "window" | "1" => Mode::Window,
+                "screen" | "2" => Mode::Screen,
+                other => return Err(format!("unknown mode: {other}")),
+            };
+            Ok(Invocation::Send(Command::Mode { mode }))
+        }
+        ["pin", file] => {
+            let path =
+                std::fs::canonicalize(file).map_err(|_| format!("file not found: {file}"))?;
+            if !path.is_file() {
+                return Err(format!("file not found: {file}"));
+            }
+            Ok(Invocation::Send(Command::Pin { path }))
+        }
+        [] | ["help"] | ["-h"] | ["--help"] => Ok(Invocation::Help),
+        _ => Err(format!("unknown command: {}", words.join(" "))),
+    }
+}
+
+pub const USAGE: &str = "usage: screepy daemon
+       screepy open|screen|scroll|record|gif|text|qr|stop|cancel|capture
+       screepy mode region|window|screen
+       screepy unpin-all|restore-clipboard|quit
+       screepy pin <file>";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(s: &str) -> Result<Invocation, String> {
+        let args: Vec<String> = s.split_whitespace().map(String::from).collect();
+        parse_args(&args)
+    }
+
+    #[test]
+    fn parses_kinds() {
+        assert!(matches!(
+            parse("record"),
+            Ok(Invocation::Send(Command::Open { kind: Kind::Video }))
+        ));
+        assert!(matches!(
+            parse("text"),
+            Ok(Invocation::Send(Command::Open { kind: Kind::Text }))
+        ));
+        assert!(matches!(parse("daemon"), Ok(Invocation::Daemon)));
+        assert!(matches!(parse(""), Ok(Invocation::Help)));
+        assert!(parse("bogus").is_err());
+        assert!(parse("pin /definitely/not/here.png").is_err());
+    }
+
+    #[test]
+    fn wire_roundtrip() {
+        let cmds = [
+            Command::Open { kind: Kind::Gif },
+            Command::Mode { mode: Mode::Window },
+            Command::Pin {
+                path: PathBuf::from("/tmp/a b.png"),
+            },
+            Command::UnpinAll,
+        ];
+        for c in cmds {
+            let line = serde_json::to_string(&c).unwrap();
+            assert!(!line.contains('\n'));
+            assert_eq!(serde_json::from_str::<Command>(&line).unwrap(), c);
+        }
+        assert_eq!(
+            serde_json::to_string(&Command::UnpinAll).unwrap(),
+            r#"{"cmd":"unpin-all"}"#
+        );
+    }
+}
