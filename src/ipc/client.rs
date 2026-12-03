@@ -35,7 +35,7 @@ pub fn send(cmd: &Command) -> Result<Reply> {
         Some(s) => s,
         None if matches!(
             cmd,
-            Command::Quit | Command::Ping | Command::Cancel | Command::Stop
+            Command::Quit | Command::Ping | Command::Cancel | Command::Stop | Command::Reload
         ) =>
         {
             return Err(anyhow!("the screepy daemon is not running"));

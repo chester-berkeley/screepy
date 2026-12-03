@@ -22,6 +22,7 @@ pub enum Command {
     Pin { path: PathBuf },
     UnpinAll,
     RestoreClipboard,
+    Reload,
     Ping,
     Quit,
 }
@@ -81,6 +82,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, String> {
         ["capture"] => Ok(Invocation::Send(Command::Capture)),
         ["unpin-all"] => Ok(Invocation::Send(Command::UnpinAll)),
         ["restore-clipboard"] => Ok(Invocation::Send(Command::RestoreClipboard)),
+        ["reload"] => Ok(Invocation::Send(Command::Reload)),
         ["ping"] => Ok(Invocation::Send(Command::Ping)),
         ["quit"] => Ok(Invocation::Send(Command::Quit)),
         ["mode", m] => {
@@ -108,7 +110,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, String> {
 pub const USAGE: &str = "usage: screepy daemon
        screepy open|screen|scroll|record|gif|text|qr|stop|cancel|capture
        screepy mode region|window|screen
-       screepy unpin-all|restore-clipboard|quit
+       screepy unpin-all|restore-clipboard|reload|quit
        screepy pin <file>";
 
 #[cfg(test)]

@@ -74,6 +74,7 @@ pub struct Strings {
     pub pictures_dir: &'static str,
     pub videos_dir: &'static str,
     pub unavailable: &'static str,
+    pub config_invalid: &'static str,
 }
 
 impl Strings {
@@ -263,6 +264,7 @@ pub static EN: Strings = Strings {
     pictures_dir: "Screenshots",
     videos_dir: "Screen Recordings",
     unavailable: "This feature is not available yet",
+    config_invalid: "Settings file has errors · keeping the previous settings",
 };
 
 // ---- turkish
@@ -398,6 +400,7 @@ pub static TR: Strings = Strings {
     pictures_dir: "Ekran Görüntüleri",
     videos_dir: "Ekran Kayıtları",
     unavailable: "Bu özellik henüz kullanılamıyor",
+    config_invalid: "Ayar dosyasında hata var · önceki ayarlar korunuyor",
 };
 
 #[cfg(test)]
@@ -418,6 +421,125 @@ mod tests {
         assert_eq!(en, tr);
         assert_eq!(TR.tip("pin"), "Ekrana sabitle");
         assert_eq!(EN.tip("missing"), "");
+    }
+
+    fn entries(s: &Strings) -> Vec<(String, String)> {
+        let mut out: Vec<(String, String)> = Vec::new();
+        macro_rules! text {
+            ($($f:ident),* $(,)?) => { $( out.push((stringify!($f).into(), s.$f.to_owned())); )* };
+        }
+        text!(
+            app,
+            app_rec,
+            pick_colour,
+            copy_only,
+            save_copy,
+            ocr_off,
+            qr_off,
+            text_failed,
+            qr_failed,
+            no_text,
+            no_qr,
+            qr_code,
+            audio_on,
+            audio_off,
+            read_text,
+            read_qr,
+            window_key,
+            shot_hint,
+            scroll_hint,
+            scroll_down,
+            scroll_up,
+            scroll_lost,
+            scroll_saving,
+            scroll_failed,
+            text_none,
+            recognising,
+            copy,
+            copy_all,
+            ocr_hint,
+            text_copied,
+            qr_none,
+            qr_copied,
+            gif_saved,
+            video_saved,
+            photo_saved,
+            photo_copied,
+            pick_hint,
+            edit_failed,
+            rec_failed,
+            save,
+            cancel,
+            save_failed,
+            pin_failed,
+            copied,
+            failed,
+            pictures_dir,
+            videos_dir,
+            unavailable,
+            config_invalid,
+        );
+        let m = &s.menu;
+        for (k, v) in [
+            ("copy", m.copy),
+            ("save_as", m.save_as),
+            ("open", m.open),
+            ("folder", m.folder),
+            ("opacity", m.opacity),
+            ("through", m.through),
+            ("close", m.close),
+            ("close_all", m.close_all),
+        ] {
+            out.push((format!("menu.{k}"), v.into()));
+        }
+        for (i, v) in s.modes.iter().enumerate() {
+            out.push((format!("modes.{i}"), (*v).into()));
+        }
+        for (i, v) in s.colours.iter().enumerate() {
+            out.push((format!("colours.{i}"), (*v).into()));
+        }
+        for (k, v) in &s.kinds {
+            out.push((format!("kinds.{k:?}"), (*v).into()));
+        }
+        for (k, v) in s.tips {
+            out.push((format!("tips.{k}"), (*v).into()));
+        }
+        out.push(("lines".into(), (s.lines)(2, 3)));
+        out.push(("seconds".into(), (s.seconds)(3)));
+        out.push(("scan_hint".into(), (s.scan_hint)("x")));
+        out.push(("rec_hint".into(), (s.rec_hint)(true)));
+        out.push(("scroll_height".into(), (s.scroll_height)(1200)));
+        out.push(("picked".into(), (s.picked)(2, 3)));
+        out
+    }
+
+    #[test]
+    fn tables_have_identical_keys() {
+        let en = entries(&EN);
+        let tr = entries(&TR);
+        let keys = |e: &[(String, String)]| e.iter().map(|(k, _)| k.clone()).collect::<Vec<_>>();
+        assert_eq!(keys(&en), keys(&tr));
+        let mut unique = keys(&en);
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), en.len(), "duplicate keys");
+        for (k, v) in en.iter().chain(tr.iter()) {
+            assert!(!v.trim().is_empty(), "empty string for {k}");
+        }
+        assert_eq!(EN.tips.len(), 36);
+        assert_eq!((EN.lang, TR.lang), ("en", "tr"));
+    }
+
+    #[test]
+    fn hints_keep_their_arguments() {
+        for s in [&EN, &TR] {
+            assert!((s.scan_hint)("@@").contains("@@"));
+            assert!((s.scroll_height)(4321).contains("4321"));
+            assert!((s.picked)(7, 9).contains('7') && (s.picked)(7, 9).contains('9'));
+            assert!((s.rec_hint)(true).len() > (s.rec_hint)(false).len());
+            assert_eq!(s.kind(Kind::Video), "video");
+            assert!(!s.kind_tip(Kind::Text).is_empty());
+        }
     }
 
     #[test]

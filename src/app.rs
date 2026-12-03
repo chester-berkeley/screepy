@@ -5,7 +5,7 @@ use std::sync::Arc;
 use gtk4::{gdk, gio, glib, prelude::*};
 
 use crate::compositor::{self, Compositor};
-use crate::config::Config;
+use crate::config::{self, Config};
 use crate::i18n::{self, Strings};
 use crate::ipc::{self, Command, Reply};
 use crate::pins::Pins;
@@ -82,9 +82,14 @@ impl App {
         }
     }
 
-    pub fn reload_config(&self) {
-        self.config.replace(Config::load());
+    pub fn reload_config(&self) -> anyhow::Result<()> {
+        let config = Config::try_load()?;
+        self.config.replace(config);
         self.refresh_theme();
+        for key in &self.theme.borrow().ignored {
+            eprintln!("screepy: ignoring theme override {key}");
+        }
+        Ok(())
     }
 
     pub fn overlay(&self) -> Option<Overlay> {
@@ -205,6 +210,11 @@ impl App {
             }
             Command::UnpinAll => self.pins.close_all(self),
             Command::RestoreClipboard => clipboard::restore(),
+            Command::Reload => {
+                if let Err(e) = self.reload_config() {
+                    return Reply::err(format!("{e:#}"));
+                }
+            }
             Command::Ping => {}
             Command::Quit => {
                 ipc::remove_socket();
@@ -236,6 +246,15 @@ pub fn run_daemon() -> glib::ExitCode {
             if let Some(app) = weak.upgrade() {
                 app.system_dark.set(dark);
                 app.refresh_theme();
+            }
+        });
+        let weak = Rc::downgrade(&app);
+        config::watch(move || {
+            if let Some(app) = weak.upgrade()
+                && let Err(e) = app.reload_config()
+            {
+                eprintln!("screepy: {e:#}");
+                notify::send(app.t.app, app.t.config_invalid, &format!("{e:#}"));
             }
         });
         if let Err(e) = ipc::listen(dispatch) {
