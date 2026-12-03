@@ -32,7 +32,8 @@ target/debug/screepy quit
 
 | Path | Role |
 | --- | --- |
-| `src/main.rs` | CLI entry: parse args, run the daemon or send one command |
+| `src/main.rs` | Entry: parse args with `cli`, run the daemon or send one command |
+| `src/cli.rs` | clap definition (help texts, config reference), mapping to `ipc::parse_args`, man pages, completions |
 | `src/lib.rs` | Module list |
 | `src/app.rs` | `App` (daemon state), command dispatch, open/screen flows |
 | `src/ipc/` | `Command` enum (wire format), `parse_args`, socket server and client |
@@ -40,7 +41,7 @@ target/debug/screepy quit
 | `src/geom.rs` | `Point`, `Rect` (logical), `PixelRect` (device), `crop`, selection handles |
 | `src/capture/` | `grab_output`: native Wayland capture, grim fallback, Hyprland pointer parking, pixel conversion |
 | `src/compositor/` | `Compositor` trait + `Hyprland`, `Sway`, `Generic` |
-| `src/config.rs` | TOML config, every field defaulted |
+| `src/config.rs` | TOML config, every field defaulted, clamped values, file watcher (hot reload) |
 | `src/theme.rs` | Ecu Slate tokens (light/dark), overrides, CSS provider, portal colour scheme |
 | `src/i18n.rs` | `Strings` tables, English and Turkish, picked from `LC_ALL`/`LC_MESSAGES`/`LANG` |
 | `src/icons.rs` | Embedded SVG icons (`assets/icons`), rendered with resvg, cached textures |
@@ -198,7 +199,13 @@ selection text). `qr::scan` is complete.
 ### Config, theme, i18n, packaging (feature E)
 
 `src/config.rs`, `src/theme.rs`, `src/i18n.rs`, `nix/`, `flake.nix`, packaging and CI.
-`App::reload_config` and `App::refresh_theme` exist for live reload.
+The daemon watches `config.toml` and calls `App::reload_config` (also `screepy reload`);
+an invalid file keeps the previous settings. `[theme]` takes colour tokens, metrics,
+`family`, `mono`, `inks`, `strokes`; `[theme.light]`/`[theme.dark]` take colours. New
+subcommands: add the word to `ipc::parse_args`; unknown clap subcommands fall through to it,
+add a `Cmd` variant in `src/cli.rs` for help and completions. Packaging: `nix/package.nix`
+(`ocrLanguages`, `withOcr`, `withQr`, `withRecording`, `withGrim`, `withWlClipboard`),
+`nix/hm-module.nix` (`programs.screepy`), `packaging/aur/PKGBUILD`, `.github/workflows/ci.yml`.
 
 ## File ownership for parallel work
 

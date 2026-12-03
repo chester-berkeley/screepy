@@ -1,8 +1,14 @@
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::rc::Rc;
+use std::time::Duration;
 
-use serde::Deserialize;
+use anyhow::{Context, Result};
+use gtk4::{gio, glib, prelude::*};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Appearance {
     #[default]
@@ -11,14 +17,16 @@ pub enum Appearance {
     Dark,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Folders {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pictures: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub videos: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Video {
     pub fps: u32,
@@ -34,7 +42,7 @@ impl Default for Video {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Gif {
     pub fps: u32,
@@ -50,7 +58,7 @@ impl Default for Gif {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Ocr {
     pub enable: bool,
@@ -66,7 +74,7 @@ impl Default for Ocr {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Qr {
     pub enable: bool,
@@ -78,7 +86,7 @@ impl Default for Qr {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Scroll {
     pub interval: u32,
@@ -94,16 +102,24 @@ impl Default for Scroll {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ThemeOverrides {
     #[serde(flatten)]
-    pub common: std::collections::BTreeMap<String, String>,
-    pub light: std::collections::BTreeMap<String, String>,
-    pub dark: std::collections::BTreeMap<String, String>,
+    pub common: BTreeMap<String, toml::Value>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub light: BTreeMap<String, String>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub dark: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
+impl ThemeOverrides {
+    pub fn is_empty(&self) -> bool {
+        self.common.is_empty() && self.light.is_empty() && self.dark.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     pub appearance: Appearance,
@@ -113,30 +129,131 @@ pub struct Config {
     pub ocr: Ocr,
     pub qr: Qr,
     pub scroll: Scroll,
+    #[serde(skip_serializing_if = "ThemeOverrides::is_empty")]
     pub theme: ThemeOverrides,
 }
 
+pub const VIDEO_FPS: (u32, u32) = (1, 240);
+pub const VIDEO_QUALITY: (u32, u32) = (0, 51);
+pub const GIF_FPS: (u32, u32) = (1, 50);
+pub const GIF_WIDTH: (u32, u32) = (16, 7680);
+pub const SCROLL_INTERVAL: (u32, u32) = (30, 2000);
+pub const SCROLL_HEIGHT: (u32, u32) = (500, 200_000);
+
+fn clamp(v: &mut u32, (lo, hi): (u32, u32)) {
+    *v = (*v).clamp(lo, hi);
+}
+
+fn folder(name: Option<String>) -> Option<String> {
+    name.map(|s| s.trim().trim_matches('/').to_owned())
+        .filter(|s| !s.is_empty() && !s.split('/').any(|p| p == ".." || p == "."))
+}
+
+fn language_ok(code: &str) -> bool {
+    !code.is_empty()
+        && code
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
 impl Config {
-    pub fn path() -> PathBuf {
+    pub fn dir() -> PathBuf {
         dirs::config_dir()
             .unwrap_or_else(|| PathBuf::from(".config"))
             .join("screepy")
-            .join("config.toml")
+    }
+
+    pub fn path() -> PathBuf {
+        Self::dir().join("config.toml")
     }
 
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
-        toml::from_str(text)
+        toml::from_str::<Self>(text).map(Self::sanitized)
+    }
+
+    pub fn sanitized(mut self) -> Self {
+        clamp(&mut self.video.fps, VIDEO_FPS);
+        clamp(&mut self.video.quality, VIDEO_QUALITY);
+        clamp(&mut self.gif.fps, GIF_FPS);
+        clamp(&mut self.gif.max_width, GIF_WIDTH);
+        clamp(&mut self.scroll.interval, SCROLL_INTERVAL);
+        clamp(&mut self.scroll.max_height, SCROLL_HEIGHT);
+        self.folders.pictures = folder(self.folders.pictures.take());
+        self.folders.videos = folder(self.folders.videos.take());
+        self.ocr.languages.retain(|l| language_ok(l));
+        self.ocr.languages.dedup();
+        if self.ocr.languages.is_empty() {
+            self.ocr.languages = Ocr::default().languages;
+        }
+        self
+    }
+
+    pub fn try_load() -> Result<Self> {
+        let path = Self::path();
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(e) => return Err(e).with_context(|| format!("cannot read {}", path.display())),
+        };
+        Self::parse(&text).with_context(|| format!("invalid config {}", path.display()))
     }
 
     pub fn load() -> Self {
-        let Ok(text) = std::fs::read_to_string(Self::path()) else {
-            return Self::default();
-        };
-        Self::parse(&text).unwrap_or_else(|e| {
-            eprintln!("screepy: ignoring invalid config: {e}");
+        Self::try_load().unwrap_or_else(|e| {
+            eprintln!("screepy: ignoring config: {e:#}");
             Self::default()
         })
     }
+
+    pub fn default_toml() -> String {
+        toml::to_string_pretty(&Self::default()).unwrap_or_default()
+    }
+}
+
+// ---- file watching
+
+thread_local! {
+    static MONITOR: RefCell<Option<gio::FileMonitor>> = const { RefCell::new(None) };
+}
+
+pub fn watch<F: Fn() + 'static>(on_change: F) {
+    let file = gio::File::for_path(Config::path());
+    let monitor =
+        match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
+            Ok(m) => m,
+            Err(e) => {
+                eprintln!("screepy: cannot watch the config file: {e}");
+                return;
+            }
+        };
+    let pending: Rc<RefCell<Option<glib::SourceId>>> = Rc::new(RefCell::new(None));
+    let on_change = Rc::new(on_change);
+    monitor.connect_changed(move |_, _, _, event| {
+        use gio::FileMonitorEvent as E;
+        if !matches!(
+            event,
+            E::ChangesDoneHint
+                | E::Created
+                | E::Deleted
+                | E::Renamed
+                | E::MovedIn
+                | E::MovedOut
+                | E::Changed
+        ) {
+            return;
+        }
+        if let Some(id) = pending.borrow_mut().take() {
+            id.remove();
+        }
+        let slot = pending.clone();
+        let run = on_change.clone();
+        let id = glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            slot.borrow_mut().take();
+            run();
+        });
+        pending.borrow_mut().replace(id);
+    });
+    MONITOR.with(|m| m.replace(Some(monitor)));
 }
 
 #[cfg(test)]
@@ -146,8 +263,14 @@ mod tests {
     #[test]
     fn empty_is_default() {
         assert_eq!(Config::parse("").unwrap(), Config::default());
-        assert_eq!(Config::default().video.fps, 60);
-        assert_eq!(Config::default().scroll.max_height, 30000);
+        let d = Config::default();
+        assert_eq!(d.appearance, Appearance::Auto);
+        assert_eq!((d.video.fps, d.video.quality), (60, 20));
+        assert_eq!((d.gif.fps, d.gif.max_width), (15, 960));
+        assert_eq!((d.scroll.interval, d.scroll.max_height), (150, 30000));
+        assert!(d.ocr.enable && d.qr.enable);
+        assert_eq!(d.ocr.languages, ["eng"]);
+        assert_eq!(d.folders, Folders::default());
     }
 
     #[test]
@@ -163,6 +286,8 @@ maxWidth = 640
 languages = ["eng", "tur"]
 [theme]
 accent = "#112233"
+radius = 4
+family = "Iosevka"
 [theme.dark]
 bar = "#F2151C25"
 "##,
@@ -180,17 +305,68 @@ bar = "#F2151C25"
         assert!(c.ocr.enable);
         assert_eq!(c.ocr.languages, ["eng", "tur"]);
         assert_eq!(
-            c.theme.common.get("accent").map(String::as_str),
+            c.theme.common.get("accent").and_then(toml::Value::as_str),
             Some("#112233")
+        );
+        assert_eq!(
+            c.theme
+                .common
+                .get("radius")
+                .and_then(toml::Value::as_integer),
+            Some(4)
         );
         assert_eq!(
             c.theme.dark.get("bar").map(String::as_str),
             Some("#F2151C25")
         );
+        assert!(c.theme.light.is_empty());
     }
 
     #[test]
     fn rejects_wrong_types() {
         assert!(Config::parse("[video]\nfps = \"fast\"").is_err());
+        assert!(Config::parse("appearance = \"sepia\"").is_err());
+        assert!(Config::parse("[ocr]\nlanguages = \"eng\"").is_err());
+        assert!(Config::parse("[theme.dark]\nbar = 3").is_err());
+    }
+
+    #[test]
+    fn clamps_out_of_range_values() {
+        let c = Config::parse(
+            "[video]\nfps = 0\nquality = 99\n[gif]\nfps = 500\nmaxWidth = 1\n[scroll]\ninterval = 5\nmaxHeight = 9999999",
+        )
+        .unwrap();
+        assert_eq!((c.video.fps, c.video.quality), (1, 51));
+        assert_eq!((c.gif.fps, c.gif.max_width), (50, 16));
+        assert_eq!((c.scroll.interval, c.scroll.max_height), (30, 200_000));
+    }
+
+    #[test]
+    fn cleans_folders_and_languages() {
+        let c = Config::parse(
+            "[folders]\npictures = \"/Shots/\"\nvideos = \"../escape\"\n[ocr]\nlanguages = [\"\", \"tur\", \"tur\", \"-l x;\"]",
+        )
+        .unwrap();
+        assert_eq!(c.folders.pictures.as_deref(), Some("Shots"));
+        assert_eq!(c.folders.videos, None);
+        assert_eq!(c.ocr.languages, ["tur"]);
+        let c = Config::parse("[ocr]\nlanguages = []").unwrap();
+        assert_eq!(c.ocr.languages, ["eng"]);
+    }
+
+    #[test]
+    fn default_toml_roundtrips() {
+        let text = Config::default_toml();
+        assert!(text.contains("[video]") && text.contains("maxWidth = 960"));
+        assert!(!text.contains("[theme]"));
+        assert_eq!(Config::parse(&text).unwrap(), Config::default());
+    }
+
+    #[test]
+    fn theme_overrides_serialize_back() {
+        let c = Config::parse("[theme]\naccent = \"#112233\"\n[theme.light]\nframe = \"#445566\"")
+            .unwrap();
+        let again = Config::parse(&toml::to_string(&c).unwrap()).unwrap();
+        assert_eq!(again, c);
     }
 }

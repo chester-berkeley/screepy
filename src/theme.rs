@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::rc::Rc;
 
 use gtk4::{gdk, gio, glib, prelude::*};
 
@@ -147,6 +148,8 @@ const LIGHT: &[(&str, &str)] = &[
     ("ok", "#2F9460"),
 ];
 
+const STROKES: [f64; 3] = [2.0, 4.0, 8.0];
+
 const INKS: [&str; 7] = [
     "#E5484D", "#F5A524", "#3DBE6B", "#3E8EF7", "#9B6BF2", "#FFFFFF", "#11151A",
 ];
@@ -204,6 +207,48 @@ impl Default for Metrics {
     }
 }
 
+impl Metrics {
+    pub fn set(&mut self, key: &str, v: f64) -> bool {
+        if !v.is_finite() || !(0.0..=10_000.0).contains(&v) {
+            return false;
+        }
+        let ms = v.round() as u32;
+        match key {
+            "size" => self.size = v,
+            "sizeSm" => self.size_sm = v,
+            "pad" => self.pad = v,
+            "radiusSm" => self.radius_sm = v,
+            "radius" => self.radius = v,
+            "radiusLg" => self.radius_lg = v,
+            "barRadius" => self.bar_radius = v,
+            "barPad" => self.bar_pad = v,
+            "btn" => self.btn = v,
+            "btnRadius" => self.btn_radius = v,
+            "icon" => self.icon = v,
+            "gap" => self.gap = v,
+            "groupGap" => self.group_gap = v,
+            "swatch" => self.swatch = v,
+            "handleSize" => self.handle_size = v,
+            "shadowBlur" => self.shadow_blur = v,
+            "shadowY" => self.shadow_y = v,
+            "disabled" if v <= 1.0 => self.disabled = v,
+            "tipDelay" => self.tip_delay = ms,
+            "animFast" => self.anim_fast = ms,
+            "anim" => self.anim = ms,
+            _ => return false,
+        }
+        true
+    }
+}
+
+fn number(v: &toml::Value) -> Option<f64> {
+    match v {
+        toml::Value::Integer(i) => Some(*i as f64),
+        toml::Value::Float(f) => Some(*f),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Theme {
     pub dark: bool,
@@ -213,44 +258,112 @@ pub struct Theme {
     pub family: String,
     pub mono: String,
     pub m: Metrics,
+    pub ignored: Vec<String>,
 }
 
 impl Theme {
     pub fn resolve(config: &Config, system_dark: bool) -> Theme {
         let forced = std::env::var("SCREEPY_APPEARANCE").ok();
-        let dark = match (forced.as_deref(), config.appearance) {
+        Self::resolve_with(config, system_dark, forced.as_deref())
+    }
+
+    pub fn is_dark(appearance: Appearance, system_dark: bool, forced: Option<&str>) -> bool {
+        match (forced.map(str::trim), appearance) {
             (Some("light"), _) => false,
             (Some("dark"), _) => true,
             (_, Appearance::Light) => false,
             (_, Appearance::Dark) => true,
             (_, Appearance::Auto) => system_dark,
-        };
+        }
+    }
+
+    pub fn resolve_with(config: &Config, system_dark: bool, forced: Option<&str>) -> Theme {
+        let dark = Self::is_dark(config.appearance, system_dark, forced);
         let mut tokens: BTreeMap<String, Color> = BTreeMap::new();
         for (k, v) in if dark { DARK } else { LIGHT } {
             if let Some(c) = Color::parse(v) {
                 tokens.insert((*k).to_owned(), c);
             }
         }
-        let per = if dark {
-            &config.theme.dark
-        } else {
-            &config.theme.light
-        };
-        for (k, v) in config.theme.common.iter().chain(per.iter()) {
-            if tokens.contains_key(k)
-                && let Some(c) = Color::parse(v)
-            {
-                tokens.insert(k.clone(), c);
-            }
-        }
-        Theme {
+        let mut theme = Theme {
             dark,
             tokens,
             inks: INKS.iter().filter_map(|c| Color::parse(c)).collect(),
-            strokes: vec![2.0, 4.0, 8.0],
+            strokes: STROKES.to_vec(),
             family: "Inter".into(),
             mono: "JetBrains Mono".into(),
             m: Metrics::default(),
+            ignored: Vec::new(),
+        };
+        let o = &config.theme;
+        for (k, v) in &o.common {
+            if !theme.apply(k, v) {
+                theme.ignored.push(k.clone());
+            }
+        }
+        let (name, per) = if dark {
+            ("dark", &o.dark)
+        } else {
+            ("light", &o.light)
+        };
+        for (k, v) in per {
+            if !theme.set_colour(k, v) {
+                theme.ignored.push(format!("{name}.{k}"));
+            }
+        }
+        theme
+    }
+
+    fn set_colour(&mut self, key: &str, value: &str) -> bool {
+        match (self.tokens.get_mut(key), Color::parse(value)) {
+            (Some(slot), Some(c)) => {
+                *slot = c;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn apply(&mut self, key: &str, value: &toml::Value) -> bool {
+        use toml::Value as V;
+        match (key, value) {
+            ("family" | "mono", V::String(s)) if !s.trim().is_empty() => {
+                let s = s.trim().replace(['"', '\\', ';', '{', '}'], "");
+                if key == "family" {
+                    self.family = s;
+                } else {
+                    self.mono = s;
+                }
+                true
+            }
+            ("inks", V::Array(list)) => {
+                let inks: Option<Vec<Color>> = list
+                    .iter()
+                    .map(|v| v.as_str().and_then(Color::parse))
+                    .collect();
+                match inks {
+                    Some(inks) if !inks.is_empty() => {
+                        self.inks = inks;
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            ("strokes", V::Array(list)) => {
+                let strokes: Option<Vec<f64>> = list
+                    .iter()
+                    .map(|v| number(v).filter(|n| *n > 0.0 && *n <= 64.0))
+                    .collect();
+                match strokes {
+                    Some(strokes) if !strokes.is_empty() => {
+                        self.strokes = strokes;
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            (k, V::String(s)) => self.set_colour(k, s),
+            (k, v) => number(v).is_some_and(|n| self.m.set(k, n)),
         }
     }
 
@@ -371,9 +484,40 @@ fn scheme_is_dark(v: &glib::Variant) -> Option<bool> {
     v.get::<u32>().map(|n| n != 2)
 }
 
+pub fn gnome_scheme_is_dark(value: &str) -> bool {
+    value.trim().trim_matches('\'') != "prefer-light"
+}
+
+thread_local! {
+    static WATCHERS: RefCell<Vec<glib::Object>> = const { RefCell::new(Vec::new()) };
+    static SUBSCRIPTION: RefCell<Option<gio::SignalSubscription>> = const { RefCell::new(None) };
+}
+
+fn keep(obj: impl IsA<glib::Object>) {
+    WATCHERS.with(|w| w.borrow_mut().push(obj.upcast()));
+}
+
+fn watch_gsettings(on_change: Rc<dyn Fn(bool)>) {
+    let Some(schema) = gio::SettingsSchemaSource::default()
+        .and_then(|s| s.lookup("org.gnome.desktop.interface", true))
+    else {
+        return;
+    };
+    if !schema.has_key("color-scheme") {
+        return;
+    }
+    let settings = gio::Settings::new_full(&schema, None::<&gio::SettingsBackend>, None);
+    on_change(gnome_scheme_is_dark(&settings.string("color-scheme")));
+    settings.connect_changed(Some("color-scheme"), move |s, key| {
+        on_change(gnome_scheme_is_dark(&s.string(key)));
+    });
+    keep(settings);
+}
+
 pub fn watch_system<F: Fn(bool) + 'static>(on_change: F) {
-    let on_change = std::rc::Rc::new(on_change);
+    let on_change: Rc<dyn Fn(bool)> = Rc::new(on_change);
     let Ok(bus) = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE) else {
+        watch_gsettings(on_change);
         return;
     };
     let first = on_change.clone();
@@ -387,14 +531,13 @@ pub fn watch_system<F: Fn(bool) + 'static>(on_change: F) {
         gio::DBusCallFlags::NONE,
         2000,
         gio::Cancellable::NONE,
-        move |res| {
-            if let Some(dark) = res
-                .ok()
-                .and_then(|v| v.try_child_value(0))
-                .and_then(|v| scheme_is_dark(&v))
-            {
-                first(dark);
-            }
+        move |res| match res
+            .ok()
+            .and_then(|v| v.try_child_value(0))
+            .and_then(|v| scheme_is_dark(&v))
+        {
+            Some(dark) => first(dark),
+            None => watch_gsettings(first),
         },
     );
     let sub = bus.subscribe_to_signal(
@@ -414,8 +557,8 @@ pub fn watch_system<F: Fn(bool) + 'static>(on_change: F) {
             }
         },
     );
-    std::mem::forget(sub);
-    std::mem::forget(bus);
+    SUBSCRIPTION.with(|s| s.replace(Some(sub)));
+    keep(bus);
 }
 
 #[cfg(test)]
@@ -446,14 +589,80 @@ mod tests {
             ..Default::default()
         };
         cfg.theme.common.insert("accent".into(), "#112233".into());
+        cfg.theme.common.insert("frame".into(), "#000000".into());
         cfg.theme.light.insert("frame".into(), "#445566".into());
         cfg.theme.dark.insert("frame".into(), "#778899".into());
         cfg.theme.common.insert("bogus".into(), "#000000".into());
-        let t = Theme::resolve(&cfg, true);
+        let t = Theme::resolve_with(&cfg, true, None);
         assert!(!t.dark);
         assert_eq!(t.c("accent").hex(), "#112233");
         assert_eq!(t.c("frame").hex(), "#445566");
         assert_eq!(t.c("ground").hex(), "#EEF1F5");
+        assert_eq!(t.ignored, ["bogus"]);
+        cfg.appearance = Appearance::Dark;
+        let t = Theme::resolve_with(&cfg, false, None);
+        assert_eq!(t.c("frame").hex(), "#778899");
+        assert_eq!(t.c("ground").hex(), "#0D1117");
+    }
+
+    #[test]
+    fn appearance_resolution_order() {
+        assert!(Theme::is_dark(Appearance::Auto, true, None));
+        assert!(!Theme::is_dark(Appearance::Auto, false, None));
+        assert!(Theme::is_dark(Appearance::Dark, false, None));
+        assert!(!Theme::is_dark(Appearance::Light, true, None));
+        assert!(!Theme::is_dark(Appearance::Dark, true, Some("light")));
+        assert!(Theme::is_dark(Appearance::Light, false, Some("dark")));
+        assert!(!Theme::is_dark(Appearance::Light, true, Some("sepia")));
+        assert!(gnome_scheme_is_dark("'prefer-dark'"));
+        assert!(gnome_scheme_is_dark("default"));
+        assert!(!gnome_scheme_is_dark("'prefer-light'"));
+    }
+
+    #[test]
+    fn non_colour_overrides() {
+        let cfg = Config::parse(
+            r##"
+[theme]
+family = "Iosevka"
+radius = 4
+disabled = 0.5
+tipDelay = 300.4
+inks = ["#FF0000", "#00FF00"]
+strokes = [1, 3.5]
+size = "big"
+handleSize = -2
+[theme.light]
+nope = "#000000"
+"##,
+        )
+        .unwrap();
+        let t = Theme::resolve_with(&cfg, true, Some("light"));
+        assert_eq!(t.family, "Iosevka");
+        assert_eq!(t.m.radius, 4.0);
+        assert_eq!(t.m.disabled, 0.5);
+        assert_eq!(t.m.tip_delay, 300);
+        assert_eq!(t.inks.len(), 2);
+        assert_eq!(t.inks[1].hex(), "#00FF00");
+        assert_eq!(t.strokes, [1.0, 3.5]);
+        assert_eq!(t.m.size, 12.0);
+        assert_eq!(t.m.handle_size, 8.0);
+        assert_eq!(t.ignored, ["handleSize", "size", "light.nope"]);
+        assert!(t.css().contains("font-family: \"Iosevka\""));
+    }
+
+    #[test]
+    fn defaults_match_design() {
+        let t = Theme::resolve_with(&Config::default(), true, None);
+        assert!(t.dark);
+        assert_eq!(t.c("accent").hex(), "#5FB3C8");
+        assert_eq!(t.inks.len(), 7);
+        assert_eq!(t.strokes, STROKES);
+        assert_eq!((t.m.btn, t.m.icon, t.m.tip_delay), (30.0, 18.0, 450));
+        assert!(t.ignored.is_empty());
+        let css = t.css();
+        assert!(css.contains("@define-color accent"));
+        assert!(css.contains("@define-color barEdge"));
     }
 
     #[test]

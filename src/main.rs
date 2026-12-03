@@ -1,16 +1,20 @@
 use std::process::ExitCode;
 
+use clap::Parser;
+use screepy::cli::{self, Action, Cli};
+use screepy::ipc::{self, Invocation};
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    match screepy::ipc::parse_args(&args) {
-        Ok(screepy::ipc::Invocation::Daemon) => {
+    let cli = Cli::parse();
+    match cli::action(&cli) {
+        Ok(Action::Run(Invocation::Daemon)) => {
             if screepy::app::run_daemon() == gtk4::glib::ExitCode::SUCCESS {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
             }
         }
-        Ok(screepy::ipc::Invocation::Send(cmd)) => match screepy::ipc::send(&cmd) {
+        Ok(Action::Run(Invocation::Send(cmd))) => match ipc::send(&cmd) {
             Ok(reply) if reply.ok => ExitCode::SUCCESS,
             Ok(reply) => {
                 eprintln!("screepy: {}", reply.error);
@@ -21,13 +25,24 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Ok(screepy::ipc::Invocation::Help) => {
-            eprintln!("{}", screepy::ipc::USAGE);
-            ExitCode::from(64)
+        Ok(Action::Run(Invocation::Help)) => {
+            let _ = cli::command().print_help();
+            ExitCode::SUCCESS
         }
+        Ok(Action::Completions(shell)) => {
+            cli::completions(shell, &mut std::io::stdout().lock());
+            ExitCode::SUCCESS
+        }
+        Ok(Action::Manpage(dir)) => match cli::manpages(dir.as_deref()) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("screepy: {e:#}");
+                ExitCode::FAILURE
+            }
+        },
         Err(e) => {
-            eprintln!("screepy: {e}\n{}", screepy::ipc::USAGE);
-            ExitCode::from(64)
+            eprintln!("screepy: {e}\nRun `screepy --help` for the list of commands.");
+            ExitCode::from(2)
         }
     }
 }
