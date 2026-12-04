@@ -485,6 +485,9 @@ impl PinLayer {
             p.life.stop();
             p.readout_hide.stop();
             self.fixed.remove(&p.corner.root);
+            if is_scratch(&p.path) {
+                let _ = std::fs::remove_file(&p.path);
+            }
         }
         if self.hover.borrow().as_ref().is_some_and(|p| p.uid == uid) {
             self.hover.replace(None);
@@ -820,4 +823,11 @@ pub(super) fn save_copy(src: &std::path::Path, dst: &std::path::Path) {
             notify::send(app.t.app, app.t.save_failed, "");
         }
     }
+}
+
+fn is_scratch(path: &std::path::Path) -> bool {
+    path.parent() == Some(crate::files::runtime_dir().as_path())
+        && path
+            .file_name()
+            .is_some_and(|n| n.to_string_lossy().starts_with("screepy-pin-"))
 }

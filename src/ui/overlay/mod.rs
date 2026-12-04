@@ -193,6 +193,18 @@ impl Overlay {
         });
         self.0.canvas.add_controller(legacy);
 
+        let hover = gtk4::EventControllerMotion::new();
+        let weak = self.downgrade();
+        hover.connect_enter(move |_, x, y| {
+            if let Some(o) = weak.upgrade()
+                && o.0.st.borrow().op.is_none()
+            {
+                let p = o.clamp(x, y);
+                o.motion(p);
+            }
+        });
+        self.0.canvas.add_controller(hover);
+
         let keys = gtk4::EventControllerKey::new();
         let weak = self.downgrade();
         keys.connect_key_pressed(move |_, key, _, mods| match weak.upgrade() {

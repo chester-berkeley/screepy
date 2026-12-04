@@ -29,7 +29,7 @@ delegate_noop!(State: vp::ZwlrVirtualPointerV1);
 
 fn usage() -> ! {
     eprintln!(
-        "usage: vpointer <layout-w> <layout-h> move X Y | click|rclick|mclick|dclick X Y | scroll|scrollup X Y N | drag X1 Y1 X2 Y2"
+        "usage: vpointer <layout-w> <layout-h> move X Y | click|rclick|mclick|dclick X Y | scroll|scrollup X Y N | drag X1 Y1 X2 Y2 | hold SECONDS"
     );
     std::process::exit(64)
 }
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .filter_map(|a| a.parse().ok())
         .collect();
     let verb = std::env::args().nth(3).unwrap_or_default();
-    if args.len() < 4 {
+    if args.len() < 3 {
         usage();
     }
     let (w, h) = (args[0], args[1]);
@@ -115,6 +115,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 queue.roundtrip(&mut state)?;
                 std::thread::sleep(Duration::from_millis(30));
             }
+        }
+        ("hold", [secs]) => {
+            go(w / 2, h / 2, &mut queue)?;
+            std::thread::sleep(Duration::from_secs(u64::from(*secs)));
         }
         _ => usage(),
     }
