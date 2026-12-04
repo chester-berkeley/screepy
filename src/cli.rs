@@ -16,7 +16,8 @@ const LONG_ABOUT: &str = "Screenshot, screen recording, OCR and QR tool for Hypr
 other layer-shell Wayland compositors.
 
 `screepy daemon` keeps a small GTK service running; every other command talks to it over a \
-Unix socket in $XDG_RUNTIME_DIR and starts it when it is not running. Bind the commands to \
+Unix socket in $XDG_RUNTIME_DIR. The capture commands, `pin` and `restore-clipboard` start it \
+when it is not running; the others fail with exit status 1 instead. Bind the commands to \
 keys in your compositor, for example `bind = , Print, exec, screepy open` on Hyprland or \
 `bindsym Print exec screepy open` on Sway.
 
@@ -48,11 +49,11 @@ pub enum ModeArg {
 #[derive(Debug, Subcommand)]
 pub enum Cmd {
     #[command(
-        about = "Run the resident daemon (started on demand by every other command)",
+        about = "Run the resident daemon (started on demand by the capture commands)",
         long_about = "Run the resident daemon in the foreground. It owns every on-screen \
-surface and listens on $XDG_RUNTIME_DIR/screepy-$WAYLAND_DISPLAY.sock. Other commands start it \
-on demand, so running it yourself (or from a systemd user service) only saves the start-up time \
-of the first capture."
+surface and listens on $XDG_RUNTIME_DIR/screepy-$WAYLAND_DISPLAY.sock. The capture commands start \
+it on demand, so running it yourself (or from a systemd user service) only saves the start-up \
+time of the first capture. Exits with status 1 when a daemon already runs on this display."
     )]
     Daemon,
     #[command(about = "Open the capture overlay for a screenshot of an area, window or screen")]
@@ -192,13 +193,18 @@ const ENVIRONMENT: &str = "  SCREEPY_APPEARANCE   light or dark, overrides the a
                        interface language (English, Turkish)
   XDG_RUNTIME_DIR      directory of the daemon socket";
 
+const EXIT_STATUS: &str = "  0   success
+  1   the command failed, the daemon is not running (stop, cancel, capture, mode,
+      unpin-all, reload, ping, quit) or another daemon already runs on this display
+  2   invalid arguments";
+
 const FILES: &str = "  $XDG_CONFIG_HOME/screepy/config.toml
   $XDG_RUNTIME_DIR/screepy-$WAYLAND_DISPLAY.sock
   $XDG_PICTURES_DIR/Screenshots, $XDG_VIDEOS_DIR/Screen Recordings";
 
 fn config_help() -> String {
     format!(
-        "CONFIGURATION:\n{}\n\nENVIRONMENT:\n{ENVIRONMENT}",
+        "CONFIGURATION:\n{}\n\nENVIRONMENT:\n{ENVIRONMENT}\n\nEXIT STATUS:\n{EXIT_STATUS}",
         config_section()
     )
 }
@@ -232,6 +238,7 @@ pub fn render_man(out: &mut dyn Write) -> std::io::Result<()> {
     man.render_subcommands_section(out)?;
     out.write_all(roff_block("CONFIGURATION", &config_section()).as_bytes())?;
     out.write_all(roff_block("ENVIRONMENT", ENVIRONMENT).as_bytes())?;
+    out.write_all(roff_block("EXIT STATUS", EXIT_STATUS).as_bytes())?;
     out.write_all(roff_block("FILES", FILES).as_bytes())?;
     man.render_version_section(out)
 }

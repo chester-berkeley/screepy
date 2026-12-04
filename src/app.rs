@@ -259,7 +259,9 @@ pub fn run_daemon() -> glib::ExitCode {
         .application_id(APP_ID)
         .flags(gio::ApplicationFlags::NON_UNIQUE)
         .build();
-    gtk.connect_startup(|g| {
+    let failed = Rc::new(Cell::new(false));
+    let failed_in = failed.clone();
+    gtk.connect_startup(move |g| {
         let app = App::new(g.clone());
         APP.with(|a| a.replace(Some(app.clone())));
         app.refresh_theme();
@@ -281,6 +283,7 @@ pub fn run_daemon() -> glib::ExitCode {
         });
         if let Err(e) = ipc::listen(dispatch) {
             eprintln!("screepy: {e:#}");
+            failed_in.set(true);
             g.quit();
             return;
         }
@@ -301,5 +304,10 @@ pub fn run_daemon() -> glib::ExitCode {
         }
         ipc::remove_socket();
     });
-    gtk.run_with_args(&[] as &[&str])
+    let code = gtk.run_with_args(&[] as &[&str]);
+    if failed.get() {
+        glib::ExitCode::FAILURE
+    } else {
+        code
+    }
 }
