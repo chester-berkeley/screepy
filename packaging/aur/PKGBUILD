@@ -24,9 +24,12 @@ optdepends=(
   'wl-clipboard: clipboard command-line tools'
   'tesseract: text recognition'
   'tesseract-data-eng: English text recognition model'
+  'tesseract-data-tur: Turkish text recognition model'
   'zbar: QR code reading'
   'wf-recorder: video and GIF recording'
   'ffmpeg: GIF conversion'
+  'wireplumber: desktop audio in recordings (wpctl)'
+  'pipewire: desktop audio in recordings (pw-dump)'
 )
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/v$pkgver.tar.gz")

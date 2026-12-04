@@ -15,7 +15,7 @@ The behaviour, shortcuts and look follow the QML reference implementation (ecu-s
 nix develop -c cargo build          # debug build (dependencies optimised)
 nix develop -c cargo clippy --all-targets
 nix develop -c cargo test
-nix build                           # wrapped package with grim, wl-clipboard, tesseract, zbar, wf-recorder, ffmpeg on PATH
+nix build                           # wrapped package with grim, wl-clipboard, tesseract (eng+tur), zbar, wf-recorder, ffmpeg, wpctl, pw-dump on PATH
 ```
 
 Live testing on Hyprland (start GUI processes through the compositor so they get the

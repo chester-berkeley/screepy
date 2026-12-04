@@ -21,8 +21,13 @@
   zbar,
   wf-recorder,
   ffmpeg,
+  wireplumber,
+  pipewire,
   xdg-utils,
-  ocrLanguages ? [ "eng" ],
+  ocrLanguages ? [
+    "eng"
+    "tur"
+  ],
   withOcr ? true,
   withQr ? true,
   withRecording ? true,
@@ -43,6 +48,8 @@ let
   ++ lib.optionals withRecording [
     wf-recorder
     ffmpeg
+    wireplumber
+    pipewire
   ];
 in
 rustPlatform.buildRustPackage {
