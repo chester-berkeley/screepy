@@ -6,9 +6,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::{Context, Result, bail};
 use image::imageops::{self, FilterType};
 use image::{GrayImage, RgbaImage};
+use rustix::process::Signal;
 
 use super::model::Doc;
-use crate::{files, qr};
+use crate::{files, qr, record};
 
 pub const IMAGE_PREFIX: &str = "screepy-text-";
 
@@ -102,7 +103,7 @@ pub fn prepare(img: &RgbaImage) -> (GrayImage, u32) {
 // ---- tesseract
 
 fn tesseract(path: &Path, langs: &str, job: &Job) -> Result<Option<String>> {
-    let mut child = Command::new("tesseract")
+    let mut child = record::child::tie(&mut Command::new("tesseract"), Signal::TERM)
         .arg(path)
         .args(["stdout", "--oem", "1", "--psm", "3", "-l", langs])
         .args(["--dpi", "300", "tsv"])

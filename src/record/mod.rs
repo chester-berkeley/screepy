@@ -1,3 +1,5 @@
+pub mod child;
+
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -10,6 +12,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use gtk4::{gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
+use rustix::process::Signal;
 
 use crate::app::{self, App};
 use crate::compositor::OutputInfo;
@@ -191,7 +194,7 @@ fn record(epoch: u64, plan: &Plan) -> Result<()> {
         sink.as_deref(),
         &plan.file,
     );
-    let mut child = Command::new("wf-recorder")
+    let mut child = child::tie(&mut Command::new("wf-recorder"), Signal::INT)
         .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -204,7 +207,7 @@ fn record(epoch: u64, plan: &Plan) -> Result<()> {
 }
 
 fn ffmpeg(args: &[&str]) -> Result<()> {
-    let ok = Command::new("ffmpeg")
+    let ok = child::tie(&mut Command::new("ffmpeg"), Signal::TERM)
         .args(["-y", "-loglevel", "error"])
         .args(args)
         .stdin(Stdio::null())
@@ -241,7 +244,7 @@ fn has_frames(p: &Path, fallback_bytes: u64) -> bool {
     if size == 0 {
         return false;
     }
-    let probe = Command::new("ffprobe")
+    let probe = child::tie(&mut Command::new("ffprobe"), Signal::TERM)
         .args(PROBE_ARGS)
         .arg(p)
         .stdin(Stdio::null())
