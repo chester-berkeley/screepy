@@ -35,11 +35,7 @@ fn spawn_daemon() -> Result<UnixStream> {
 pub fn send(cmd: &Command) -> Result<Reply> {
     let mut stream = match connect() {
         Some(s) => s,
-        None if matches!(
-            cmd,
-            Command::Quit | Command::Ping | Command::Cancel | Command::Stop | Command::Reload
-        ) =>
-        {
+        None if !cmd.starts_daemon() => {
             return Err(anyhow!("the screepy daemon is not running"));
         }
         None => spawn_daemon()?,

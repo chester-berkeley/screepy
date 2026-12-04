@@ -2,8 +2,9 @@
 
 screepy is a single Rust binary. `screepy daemon` runs a resident GTK 4 application
 that owns every on-screen surface (gtk4-layer-shell). Every other subcommand is a thin
-client that sends one JSON line to the daemon's Unix socket and starts the daemon first
-when it is not running.
+client that sends one JSON line to the daemon's Unix socket; capture commands, `pin` and
+`restore-clipboard` start the daemon first when it is not running, the others fail with
+exit status 1.
 
 The behaviour, shortcuts and look follow the QML reference implementation (ecu-shot);
 `DESIGN.md` there is the design spec and its tokens live in `src/theme.rs`.
@@ -36,7 +37,7 @@ target/debug/screepy quit
 | `src/cli.rs` | clap definition (help texts, config reference), mapping to `ipc::parse_args`, man pages, completions |
 | `src/lib.rs` | Module list |
 | `src/app.rs` | `App` (daemon state), command dispatch, open/screen flows |
-| `src/ipc/` | `Command` enum (wire format), `parse_args`, socket server and client |
+| `src/ipc/` | `Command` enum (wire format), `parse_args`, socket server (accept back-off) and client, `scratch` (removes runtime scratch files at daemon start and stop unless another daemon shares the runtime dir) |
 | `src/shot.rs` | Shared vocabulary: `Kind`, `Mode`, `DELAYS`, `ShotResult`, `ResultKind`, `Area` |
 | `src/geom.rs` | `Point`, `Rect` (logical), `PixelRect` (device), `crop`, selection handles |
 | `src/capture/` | `grab_output`: native Wayland capture, grim fallback, Hyprland pointer parking, pixel conversion |

@@ -1,4 +1,5 @@
 mod client;
+mod scratch;
 mod server;
 
 use std::path::PathBuf;
@@ -25,6 +26,18 @@ pub enum Command {
     Reload,
     Ping,
     Quit,
+}
+
+impl Command {
+    pub fn starts_daemon(&self) -> bool {
+        matches!(
+            self,
+            Command::Open { .. }
+                | Command::Screen
+                | Command::Pin { .. }
+                | Command::RestoreClipboard
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,6 +147,30 @@ mod tests {
         assert!(matches!(parse(""), Ok(Invocation::Help)));
         assert!(parse("bogus").is_err());
         assert!(parse("pin /definitely/not/here.png").is_err());
+    }
+
+    #[test]
+    fn only_useful_commands_start_the_daemon() {
+        let starts = [
+            Command::Open { kind: Kind::Photo },
+            Command::Screen,
+            Command::Pin {
+                path: PathBuf::from("/tmp/a.png"),
+            },
+            Command::RestoreClipboard,
+        ];
+        let idle = [
+            Command::Stop,
+            Command::Cancel,
+            Command::Capture,
+            Command::Mode { mode: Mode::Region },
+            Command::UnpinAll,
+            Command::Reload,
+            Command::Ping,
+            Command::Quit,
+        ];
+        assert!(starts.iter().all(Command::starts_daemon));
+        assert!(!idle.iter().any(Command::starts_daemon));
     }
 
     #[test]

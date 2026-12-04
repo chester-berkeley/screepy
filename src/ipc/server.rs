@@ -8,7 +8,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, anyhow};
 use rustix::fs::FlockOperation;
 
-use super::{Command, Reply, socket_path};
+use super::{Command, Reply, scratch, socket_path};
 
 struct Owned {
     _lock: File,
@@ -38,6 +38,12 @@ pub fn try_lock(socket: &Path) -> Result<Option<File>> {
     }
 }
 
+fn clean_scratch(socket: &Path) {
+    if let Some(dir) = socket.parent() {
+        scratch::clean(dir, &lock_path(socket));
+    }
+}
+
 pub fn listen<F>(handler: F) -> Result<()>
 where
     F: Fn(Command) -> Reply + Clone + Send + 'static,
@@ -51,6 +57,7 @@ where
     }
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
+    clean_scratch(&path);
     if let Ok(mut slot) = OWNED.lock() {
         *slot = Some(Owned {
             _lock: lock,
@@ -59,13 +66,74 @@ where
     }
     std::thread::Builder::new()
         .name("screepy-ipc".into())
-        .spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let handler = handler.clone();
-                let _ = serve(stream, handler);
-            }
-        })?;
+        .spawn(move || accept_loop(&listener, handler))?;
     Ok(())
+}
+
+// ---- accept loop
+
+pub struct Backoff {
+    delay: Duration,
+    failures: u64,
+}
+
+impl Backoff {
+    pub const FIRST: Duration = Duration::from_millis(10);
+    pub const MAX: Duration = Duration::from_secs(1);
+
+    pub fn new() -> Self {
+        Self {
+            delay: Duration::ZERO,
+            failures: 0,
+        }
+    }
+
+    pub fn fail(&mut self) -> (Duration, bool) {
+        self.failures += 1;
+        self.delay = if self.failures == 1 {
+            Self::FIRST
+        } else {
+            (self.delay * 2).min(Self::MAX)
+        };
+        (self.delay, self.failures == 1)
+    }
+
+    pub fn ok(&mut self) -> u64 {
+        self.delay = Duration::ZERO;
+        std::mem::take(&mut self.failures)
+    }
+}
+
+impl Default for Backoff {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn accept_loop<F>(listener: &UnixListener, handler: F)
+where
+    F: Fn(Command) -> Reply + Clone + Send + 'static,
+{
+    let mut backoff = Backoff::new();
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let failed = backoff.ok();
+                if failed > 0 {
+                    eprintln!("screepy: accepting connections again after {failed} errors");
+                }
+                let _ = serve(stream, handler.clone());
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => {
+                let (delay, first) = backoff.fail();
+                if first {
+                    eprintln!("screepy: cannot accept a connection: {e}");
+                }
+                std::thread::sleep(delay);
+            }
+        }
+    }
 }
 
 fn serve<F>(stream: UnixStream, handler: F) -> Result<()>
@@ -95,6 +163,7 @@ where
 pub fn remove_socket() {
     let owned = OWNED.lock().ok().and_then(|mut slot| slot.take());
     if let Some(o) = owned {
+        clean_scratch(&o.socket);
         let _ = std::fs::remove_file(&o.socket);
     }
 }
@@ -115,5 +184,21 @@ mod tests {
         drop(first);
         assert!(try_lock(&sock).unwrap().is_some());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn backoff_grows_and_resets() {
+        let mut b = Backoff::new();
+        assert_eq!(b.fail(), (Backoff::FIRST, true));
+        assert_eq!(b.fail(), (Backoff::FIRST * 2, false));
+        for _ in 0..20 {
+            let (d, first) = b.fail();
+            assert!(!first);
+            assert!(d <= Backoff::MAX);
+        }
+        assert_eq!(b.fail().0, Backoff::MAX);
+        assert_eq!(b.ok(), 23);
+        assert_eq!(b.ok(), 0);
+        assert_eq!(b.fail(), (Backoff::FIRST, true));
     }
 }
