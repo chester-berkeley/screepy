@@ -61,9 +61,9 @@ target/debug/screepy quit
 | `src/editor/` | Annotation editor hook (feature A) |
 | `src/ocr/` | Text recognition hook (feature B) |
 | `src/result_card/` | `ResultCard`: thumbnail card bottom-right, actions, auto-hide, swipe gestures, drag-out (`thumb.rs`: crop and size) |
-| `src/pins/` | `Pins`: one click-through layer per output (`layer.rs`), context menu (`menu.rs`), placement maths (`place.rs`), PNG/GIF decoding (`load.rs`) |
+| `src/pins/` | `Pins`: one click-through layer per output (`layer.rs`), context menu (`menu.rs`), placement maths (`place.rs`), PNG/GIF decoding and image probing (`load.rs`), `settle` drops fading pins before a capture |
 | `src/scroll/` | `Scroller` (feature D) |
-| `src/record/` | `Recorder` (feature D) |
+| `src/record/` | `Recorder` (feature D), `child.rs` ties wf-recorder, ffmpeg and tesseract to the daemon (PR_SET_PDEATHSIG) |
 | `examples/vpointer.rs` | Dev tool: drives a virtual pointer for live tests (move, click, rclick, mclick, dclick, scroll, drag) |
 
 ## Data flow

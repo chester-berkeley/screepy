@@ -1,7 +1,7 @@
-use std::io;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+use rustix::io::Errno;
 use rustix::process::{Signal, getpid, getppid, set_parent_process_death_signal};
 
 pub fn tie(cmd: &mut Command, signal: Signal) -> &mut Command {
@@ -9,7 +9,7 @@ pub fn tie(cmd: &mut Command, signal: Signal) -> &mut Command {
     let hook = move || {
         set_parent_process_death_signal(Some(signal))?;
         if getppid() != Some(parent) {
-            return Err(io::Error::other("the parent is gone"));
+            return Err(Errno::SRCH.into());
         }
         Ok(())
     };

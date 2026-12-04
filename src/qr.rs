@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, Output};
 use std::rc::Rc;
 
 use anyhow::{Context, Result};
@@ -10,25 +10,31 @@ use crate::app::App;
 use crate::shot::{Area, ResultKind, ShotResult};
 use crate::{clipboard, files, notify};
 
+const NOTHING_FOUND: i32 = 4;
+
 pub fn scan_image(path: &std::path::Path) -> Result<String> {
     let raw = zbarimg(path, &["--polygon", "-Sbinary"])?;
-    if let Some(text) = decode_records(&raw) {
+    if raw.stdout.is_empty() && raw.status.code() == Some(NOTHING_FOUND) {
+        return Ok(String::new());
+    }
+    if !raw.stdout.is_empty()
+        && let Some(text) = decode_records(&raw.stdout)
+    {
         return Ok(text);
     }
-    let text = zbarimg(path, &[])?;
+    let text = zbarimg(path, &[])?.stdout;
     Ok(String::from_utf8_lossy(&text)
         .trim_end_matches('\n')
         .to_owned())
 }
 
-fn zbarimg(path: &std::path::Path, extra: &[&str]) -> Result<Vec<u8>> {
-    let out = Command::new("zbarimg")
+fn zbarimg(path: &std::path::Path, extra: &[&str]) -> Result<Output> {
+    Command::new("zbarimg")
         .args(["-q", "--raw", "-Sdisable", "-Sqrcode.enable"])
         .args(extra)
         .arg(path)
         .output()
-        .context("zbarimg is not installed")?;
-    Ok(out.stdout)
+        .context("zbarimg is not installed")
 }
 
 fn decode_records(raw: &[u8]) -> Option<String> {
