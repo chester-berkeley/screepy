@@ -11,14 +11,75 @@ use crate::shot::{Area, ResultKind, ShotResult};
 use crate::{clipboard, files, notify};
 
 pub fn scan_image(path: &std::path::Path) -> Result<String> {
+    let raw = zbarimg(path, &["--polygon", "-Sbinary"])?;
+    if let Some(text) = decode_records(&raw) {
+        return Ok(text);
+    }
+    let text = zbarimg(path, &[])?;
+    Ok(String::from_utf8_lossy(&text)
+        .trim_end_matches('\n')
+        .to_owned())
+}
+
+fn zbarimg(path: &std::path::Path, extra: &[&str]) -> Result<Vec<u8>> {
     let out = Command::new("zbarimg")
         .args(["-q", "--raw", "-Sdisable", "-Sqrcode.enable"])
+        .args(extra)
         .arg(path)
         .output()
         .context("zbarimg is not installed")?;
-    Ok(String::from_utf8_lossy(&out.stdout)
-        .trim_end_matches('\n')
-        .to_owned())
+    Ok(out.stdout)
+}
+
+fn decode_records(raw: &[u8]) -> Option<String> {
+    let texts = split_records(raw)?
+        .into_iter()
+        .map(|r| std::str::from_utf8(r).ok())
+        .collect::<Option<Vec<_>>>()?;
+    Some(texts.join("\n"))
+}
+
+fn split_records(raw: &[u8]) -> Option<Vec<&[u8]>> {
+    if raw.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut records = Vec::new();
+    let mut start = header_len(raw, 0)?;
+    let mut i = start;
+    while i < raw.len() {
+        if let Some(len) = header_len(raw, i) {
+            records.push(&raw[start..i]);
+            start = i + len;
+            i = start;
+        } else {
+            i += 1;
+        }
+    }
+    records.push(&raw[start..]);
+    Some(records)
+}
+
+fn header_len(raw: &[u8], at: usize) -> Option<usize> {
+    let mut i = at;
+    for point in 0..4 {
+        if point > 0 {
+            (raw.get(i) == Some(&b' ')).then_some(())?;
+            i += 1;
+        }
+        i = signed_int(raw, i)?;
+        (raw.get(i) == Some(&b',')).then_some(())?;
+        i = signed_int(raw, i + 1)?;
+    }
+    (raw.get(i) == Some(&b':')).then_some(i + 1 - at)
+}
+
+fn signed_int(raw: &[u8], at: usize) -> Option<usize> {
+    matches!(raw.get(at), Some(b'+' | b'-')).then_some(())?;
+    let digits = raw[at + 1..]
+        .iter()
+        .take_while(|b| b.is_ascii_digit())
+        .count();
+    (digits > 0).then_some(at + 1 + digits)
 }
 
 pub fn scratch_image(img: &RgbaImage, prefix: &str) -> Result<PathBuf> {
@@ -62,4 +123,64 @@ pub fn scan(app: &Rc<App>, img: RgbaImage, area: Area) {
             _ => notify::send(t.app, t.qr_failed, ""),
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn splits_polygon_records() {
+        let raw = b"+198,+12 +198,+75 +261,+75 +261,+12:abc+9,+1 +9,+8 +1,+8 +1,+1:x\ny";
+        assert_eq!(split_records(raw).unwrap(), vec![&b"abc"[..], &b"x\ny"[..]]);
+    }
+
+    #[test]
+    fn empty_output_has_no_records() {
+        assert_eq!(split_records(b"").unwrap(), Vec::<&[u8]>::new());
+        assert_eq!(decode_records(b"").unwrap(), "");
+    }
+
+    #[test]
+    fn unexpected_format_falls_back() {
+        assert!(split_records(b"QR-Code:hello").is_none());
+    }
+
+    #[test]
+    fn utf8_payload_round_trips() {
+        let mut raw = b"+1,+1 +1,+9 +9,+9 +9,+1:".to_vec();
+        raw.extend_from_slice("Merhaba ğüşıöç İ".as_bytes());
+        raw.extend_from_slice(b"-2,+1 +1,+9 +9,+9 +9,+1:hello");
+        assert_eq!(decode_records(&raw).unwrap(), "Merhaba ğüşıöç İ\nhello");
+    }
+
+    #[test]
+    fn non_utf8_payload_falls_back() {
+        assert!(decode_records(b"+1,+1 +1,+9 +9,+9 +9,+1:\x82\xa0").is_none());
+    }
+
+    #[test]
+    fn partial_header_in_payload_is_data() {
+        let raw = b"+1,+1 +1,+9 +9,+9 +9,+1:a+1,+2 b";
+        assert_eq!(split_records(raw).unwrap(), vec![&b"a+1,+2 b"[..]]);
+    }
+
+    #[test]
+    #[ignore = "needs qrencode and zbarimg"]
+    fn zbarimg_round_trips_utf8() {
+        let dir = std::env::temp_dir().join(format!("screepy-qr-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tr.png");
+        let text = "Merhaba ğüşıöç İ";
+        let ok = Command::new("qrencode")
+            .arg("-o")
+            .arg(&path)
+            .arg(text)
+            .status()
+            .unwrap()
+            .success();
+        assert!(ok);
+        assert_eq!(scan_image(&path).unwrap(), text);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
