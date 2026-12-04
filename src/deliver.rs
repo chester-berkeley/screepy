@@ -107,6 +107,7 @@ pub fn delayed_photo(
     let app = app.clone();
     glib::spawn_future_local(async move {
         glib::timeout_future_seconds(delay).await;
+        app.pins.settle().await;
         let job = gio::spawn_blocking(move || {
             let image = capture::grab_unparked(&output)?;
             anyhow::Ok(capture::Frame {
@@ -136,6 +137,7 @@ pub fn screen(app: &Rc<App>) {
     let app = app.clone();
     app.set_capturing(true);
     glib::spawn_future_local(async move {
+        app.pins.settle().await;
         let grabbed = grab(&app, info.name.clone()).await;
         app.set_capturing(false);
         match grabbed {

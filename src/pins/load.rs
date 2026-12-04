@@ -2,7 +2,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder, ImageFormat, ImageReader, RgbaImage};
 
@@ -71,6 +71,22 @@ pub fn decode_frames(path: &Path) -> Result<Vec<(RgbaImage, u32)>> {
     Ok(vec![(first_frame(path)?, 0)])
 }
 
+pub fn probe(path: &Path) -> Result<()> {
+    let sniffed = ImageReader::open(path)
+        .with_context(|| format!("cannot open {}", path.display()))?
+        .with_guessed_format()
+        .ok()
+        .filter(|r| r.format().is_some())
+        .and_then(|r| r.into_dimensions().ok());
+    if sniffed.is_some_and(|(w, h)| w > 0 && h > 0) {
+        return Ok(());
+    }
+    if gtk4::gdk_pixbuf::Pixbuf::file_info(path).is_some() {
+        return Ok(());
+    }
+    Err(anyhow!("not an image: {}", path.display()))
+}
+
 pub fn first_frame(path: &Path) -> Result<RgbaImage> {
     let img = ImageReader::open(path)
         .with_context(|| format!("cannot open {}", path.display()))?
@@ -136,6 +152,18 @@ mod tests {
         assert_eq!(frames.len(), 2);
         assert_eq!(frames[1].1, 50);
         assert!(decode_frames(&dir.join("missing.png")).is_err());
+        assert!(probe(&png).is_ok());
+        assert!(probe(&gif).is_ok());
+        assert!(probe(&dir.join("missing.png")).is_err());
+        let text = dir.join("c.png");
+        std::fs::write(&text, "definitely not an image\n").unwrap();
+        assert!(probe(&text).is_err());
+        let empty = dir.join("d.gif");
+        std::fs::write(&empty, b"").unwrap();
+        assert!(probe(&empty).is_err());
+        let torn = dir.join("e.png");
+        std::fs::write(&torn, &std::fs::read(&png).unwrap()[..12]).unwrap();
+        assert!(probe(&torn).is_err());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

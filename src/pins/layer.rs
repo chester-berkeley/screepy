@@ -131,6 +131,25 @@ impl Pin {
     }
 }
 
+// ---- capture settling
+
+pub(super) struct Painted {
+    flag: Rc<Cell<bool>>,
+    hook: Option<(gdk::FrameClock, glib::SignalHandlerId)>,
+}
+
+impl Painted {
+    pub(super) fn done(&self) -> bool {
+        self.flag.get()
+    }
+
+    pub(super) fn finish(self) {
+        if let Some((clock, id)) = self.hook {
+            clock.disconnect(id);
+        }
+    }
+}
+
 // ---- layer
 
 struct Drag {
@@ -470,6 +489,50 @@ impl PinLayer {
         let pins: Vec<_> = self.pins.borrow().clone();
         for p in pins {
             self.close(&p);
+        }
+    }
+
+    pub(super) fn vanish(&self) -> Option<Painted> {
+        let closing: Vec<_> = self
+            .pins
+            .borrow()
+            .iter()
+            .filter(|p| p.closing.get())
+            .cloned()
+            .collect();
+        if closing.is_empty() {
+            return None;
+        }
+        for p in &closing {
+            p.life.stop();
+            p.t.set(0.0);
+        }
+        let flag = Rc::new(Cell::new(false));
+        let hook = match self.window.frame_clock() {
+            Some(clock) if self.window.is_mapped() => {
+                let f = flag.clone();
+                let id = clock.connect_after_paint(move |_| f.set(true));
+                Some((clock, id))
+            }
+            _ => {
+                flag.set(true);
+                None
+            }
+        };
+        self.refresh();
+        Some(Painted { flag, hook })
+    }
+
+    pub(super) fn drop_closed(&self) {
+        let gone: Vec<u64> = self
+            .pins
+            .borrow()
+            .iter()
+            .filter(|p| p.closing.get())
+            .map(|p| p.uid)
+            .collect();
+        for uid in gone {
+            self.remove(uid);
         }
     }
 
