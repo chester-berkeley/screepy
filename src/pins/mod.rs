@@ -6,15 +6,18 @@ pub mod place;
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
-use gtk4::prelude::*;
+use gtk4::{gdk, glib, prelude::*};
 
 use crate::app::App;
 use crate::shot::Area;
 use crate::ui;
 
 use layer::PinLayer;
+
+const SETTLE_MAX: Duration = Duration::from_millis(250);
 
 #[derive(Default)]
 pub struct Pins {
@@ -32,6 +35,9 @@ impl Pins {
             return Err(anyhow!("{}: {}", app.t.pin_failed, path.display()));
         }
         let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        if let Err(e) = load::probe(&path) {
+            return Err(anyhow!("{}: {e}", app.t.pin_failed));
+        }
         let monitor = origin
             .as_ref()
             .and_then(|a| ui::monitor_named(&a.output))
@@ -67,6 +73,29 @@ impl Pins {
         let layers: Vec<_> = self.layers.borrow().clone();
         for l in layers {
             l.close_all();
+        }
+    }
+
+    pub async fn settle(&self) {
+        let layers: Vec<_> = self.layers.borrow().clone();
+        let waits: Vec<_> = layers
+            .into_iter()
+            .filter_map(|l| l.vanish().map(|w| (l, w)))
+            .collect();
+        if waits.is_empty() {
+            return;
+        }
+        let start = Instant::now();
+        while waits.iter().any(|(_, w)| !w.done()) && start.elapsed() < SETTLE_MAX {
+            glib::timeout_future(Duration::from_millis(4)).await;
+        }
+        for (l, w) in waits {
+            w.finish();
+            l.drop_closed();
+        }
+        if let Some(d) = gdk::Display::default() {
+            d.flush();
+            d.sync();
         }
     }
 

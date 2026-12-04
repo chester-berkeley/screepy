@@ -98,6 +98,7 @@ pub fn parse_args(args: &[String]) -> Result<Invocation, String> {
             if !path.is_file() {
                 return Err(format!("file not found: {file}"));
             }
+            crate::pins::load::probe(&path).map_err(|_| format!("not an image: {file}"))?;
             Ok(Invocation::Send(Command::Pin { path }))
         }
         [] | ["help"] | ["-h"] | ["--help"] => Ok(Invocation::Help),
@@ -134,6 +135,25 @@ mod tests {
         assert!(matches!(parse(""), Ok(Invocation::Help)));
         assert!(parse("bogus").is_err());
         assert!(parse("pin /definitely/not/here.png").is_err());
+    }
+
+    #[test]
+    fn pin_rejects_non_images() {
+        let dir = std::env::temp_dir().join(format!("screepy-ipc-pin-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let text = dir.join("notes.png");
+        std::fs::write(&text, "hello\n").unwrap();
+        let png = dir.join("ok.png");
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([0, 0, 0, 255]))
+            .save(&png)
+            .unwrap();
+        let err = parse(&format!("pin {}", text.display())).err().unwrap();
+        assert!(err.starts_with("not an image: "));
+        assert!(matches!(
+            parse(&format!("pin {}", png.display())),
+            Ok(Invocation::Send(Command::Pin { .. }))
+        ));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

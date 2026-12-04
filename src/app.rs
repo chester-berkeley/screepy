@@ -156,6 +156,7 @@ impl App {
         let ticket = self.freeze_gen.get();
         let app = self.clone();
         glib::spawn_future_local(async move {
+            app.pins.settle().await;
             let comp = app.compositor.clone();
             let out = info.clone();
             let job = gio::spawn_blocking(move || {
