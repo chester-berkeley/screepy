@@ -1,7 +1,7 @@
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use anyhow::{Context, Result, bail};
 use image::imageops::{self, FilterType};
@@ -99,6 +99,71 @@ pub fn prepare(img: &RgbaImage) -> (GrayImage, u32) {
     (grey, s)
 }
 
+// ---- languages
+
+pub fn parse_list_langs(out: &str) -> Vec<String> {
+    out.lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.contains(' ') && !l.ends_with(':'))
+        .map(String::from)
+        .collect()
+}
+
+fn installed_langs() -> Option<&'static [String]> {
+    static LANGS: OnceLock<Option<Vec<String>>> = OnceLock::new();
+    LANGS
+        .get_or_init(|| {
+            let out = Command::new("tesseract")
+                .arg("--list-langs")
+                .stdin(Stdio::null())
+                .stderr(Stdio::null())
+                .output()
+                .ok()?;
+            let langs = parse_list_langs(&String::from_utf8_lossy(&out.stdout));
+            (out.status.success() && !langs.is_empty()).then_some(langs)
+        })
+        .as_deref()
+}
+
+pub fn pick_langs(wanted: &str, installed: &[String]) -> (String, Vec<String>) {
+    let has = |l: &str| installed.iter().any(|i| i == l);
+    let (kept, missing): (Vec<&str>, Vec<&str>) = wanted
+        .split('+')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .partition(|l| has(l));
+    let missing = missing.into_iter().map(String::from).collect();
+    if !kept.is_empty() {
+        return (kept.join("+"), missing);
+    }
+    let fallback = if has("eng") {
+        "eng"
+    } else {
+        installed
+            .iter()
+            .map(String::as_str)
+            .find(|l| *l != "osd" && *l != "equ")
+            .unwrap_or("eng")
+    };
+    (fallback.into(), missing)
+}
+
+fn resolve_langs(wanted: &str) -> String {
+    static WARNED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let Some(installed) = installed_langs() else {
+        return wanted.into();
+    };
+    let (langs, missing) = pick_langs(wanted, installed);
+    let mut warned = WARNED.lock().unwrap_or_else(PoisonError::into_inner);
+    for l in missing {
+        if !warned.contains(&l) {
+            eprintln!("screepy: OCR language `{l}` is not installed for tesseract, using {langs}");
+            warned.push(l);
+        }
+    }
+    langs
+}
+
 // ---- tesseract
 
 fn tesseract(path: &Path, langs: &str, job: &Job) -> Result<Option<String>> {
@@ -139,7 +204,7 @@ pub fn run(img: &RgbaImage, langs: &str, job: &Job) -> Result<Option<Outcome>> {
     ));
     work.save(&path)
         .context("could not write the scratch image")?;
-    let tsv = tesseract(&path, langs, job);
+    let tsv = tesseract(&path, &resolve_langs(langs), job);
     let _ = std::fs::remove_file(&path);
     Ok(tsv?.map(|tsv| Outcome {
         doc: Doc::from_tsv(&tsv, f64::from(s)),
@@ -167,6 +232,38 @@ mod tests {
         assert_eq!(s, 3);
         assert_eq!(g.dimensions(), (30, 12));
         assert!(mean(&g) > 200.0);
+    }
+
+    fn langs(l: &[&str]) -> Vec<String> {
+        l.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn list_langs_output_is_parsed() {
+        let out = "List of available languages in \"/usr/share/tessdata/\" (3):\neng\nosd\ntur\n";
+        assert_eq!(parse_list_langs(out), langs(&["eng", "osd", "tur"]));
+    }
+
+    #[test]
+    fn installed_languages_are_kept() {
+        let (l, missing) = pick_langs("tur+eng", &langs(&["eng", "osd", "tur"]));
+        assert_eq!(l, "tur+eng");
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn missing_languages_are_dropped() {
+        let (l, missing) = pick_langs("tur+eng", &langs(&["eng", "osd"]));
+        assert_eq!(l, "eng");
+        assert_eq!(missing, ["tur"]);
+    }
+
+    #[test]
+    fn nothing_installed_falls_back() {
+        let (l, missing) = pick_langs("tur", &langs(&["eng", "osd"]));
+        assert_eq!((l.as_str(), missing), ("eng", langs(&["tur"])));
+        let (l, _) = pick_langs("tur", &langs(&["osd", "deu"]));
+        assert_eq!(l, "deu");
     }
 
     #[test]
