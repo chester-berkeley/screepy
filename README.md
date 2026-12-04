@@ -133,8 +133,9 @@ cd screepy/packaging/aur && makepkg -si
 ### Prebuilt binaries
 
 Every [release](https://github.com/erencanucarr/screepy/releases) has a `.tar.gz` for x86_64
-and aarch64 Linux. It contains the binary, the man page and shell completions. You need
-GTK 4.14+ and gtk4-layer-shell from your distribution, plus the
+and aarch64 Linux. It contains the binary, the man page and shell completions. The binaries
+are built on Debian 13, so they need glibc 2.41 or newer (Arch, Fedora 42+, Debian 13,
+Ubuntu 25.04+), plus GTK 4.14+ and gtk4-layer-shell from your distribution. Install the
 [runtime tools](#building-from-source) for the features you want.
 
 ```sh
