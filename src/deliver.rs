@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use anyhow::Result;
 use gtk4::{gio, glib};
@@ -35,11 +36,14 @@ pub fn store_photo(
     t: &Strings,
 ) -> Result<PathBuf> {
     let path = if copy_only {
-        files::runtime_dir().join(format!("screepy-clip-{}.png", files::stamp()))
+        let stem = format!("screepy-clip-{}", files::stamp());
+        files::reserve(&files::runtime_dir(), &stem, "png")?
     } else {
-        files::unique(&files::pictures(config, t)?, &files::stamp(), "png")
+        files::reserve(&files::pictures(config, t)?, &files::stamp(), "png")?
     };
-    let bytes = files::write_png(&path, img)?;
+    let bytes = files::write_png(&path, img).inspect_err(|_| {
+        let _ = std::fs::remove_file(&path);
+    })?;
     if copy_only {
         clear_clips(&path);
     }
@@ -103,7 +107,16 @@ pub fn delayed_photo(
     let app = app.clone();
     glib::spawn_future_local(async move {
         glib::timeout_future_seconds(delay).await;
-        match grab(&app, output).await {
+        let job = gio::spawn_blocking(move || {
+            let image = capture::grab_unparked(&output)?;
+            anyhow::Ok(capture::Frame {
+                output,
+                image: Arc::new(image),
+            })
+        })
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("capture thread failed")));
+        match job {
             Ok(frame) => photo(&app, frame.crop(crop), false, what, Some(area)),
             Err(e) => {
                 eprintln!("screepy: {e:#}");
@@ -121,8 +134,11 @@ pub fn screen(app: &Rc<App>) {
     let info = ui::output_info(&monitor);
     let what = format!("{} · {}", app.t.modes[2], files::clock());
     let app = app.clone();
+    app.set_capturing(true);
     glib::spawn_future_local(async move {
-        match grab(&app, info.name.clone()).await {
+        let grabbed = grab(&app, info.name.clone()).await;
+        app.set_capturing(false);
+        match grabbed {
             Ok(frame) => {
                 let img = frame.image.as_ref().clone();
                 let area = Area {

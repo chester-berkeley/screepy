@@ -18,6 +18,8 @@ pub struct Line {
     pub h: f64,
     pub block: i64,
     pub par: i64,
+    pub row: usize,
+    pub tab: bool,
     pub first: usize,
     pub last: usize,
 }
@@ -90,46 +92,128 @@ fn split_columns(words: Vec<RawWord>) -> Vec<Vec<RawWord>> {
     out
 }
 
+struct Segment {
+    words: Vec<RawWord>,
+    x: f64,
+    y: f64,
+    r: f64,
+    b: f64,
+    block: i64,
+    par: i64,
+}
+
+impl Segment {
+    fn new(words: Vec<RawWord>) -> Option<Segment> {
+        let head = words.first()?;
+        let (block, par) = (head.block, head.par);
+        let x = words.iter().map(|w| w.x).fold(f64::INFINITY, f64::min);
+        let y = words.iter().map(|w| w.y).fold(f64::INFINITY, f64::min);
+        let r = words
+            .iter()
+            .map(|w| w.x + w.w)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let b = words
+            .iter()
+            .map(|w| w.y + w.h)
+            .fold(f64::NEG_INFINITY, f64::max);
+        Some(Segment {
+            words,
+            x,
+            y,
+            r,
+            b,
+            block,
+            par,
+        })
+    }
+}
+
+pub const ROW_OVERLAP: f64 = 0.5;
+pub const TALL_SEGMENT: f64 = 2.0;
+
+struct Row {
+    top: f64,
+    bottom: f64,
+    open: bool,
+    members: Vec<Segment>,
+}
+
+fn visual_rows(mut segs: Vec<Segment>, median: f64) -> Vec<Vec<Segment>> {
+    segs.sort_by(|a, b| a.y.total_cmp(&b.y).then(a.x.total_cmp(&b.x)));
+    let mut rows: Vec<Row> = Vec::new();
+    for s in segs {
+        let h = s.b - s.y;
+        let open = median <= 0.0 || h <= median * TALL_SEGMENT;
+        let need = ROW_OVERLAP * median.min(h);
+        let row = rows
+            .iter_mut()
+            .rev()
+            .filter(|r| open && r.open)
+            .find(|r| s.b.min(r.bottom) - s.y.max(r.top) > need);
+        match row {
+            Some(r) => {
+                r.top = r.top.min(s.y);
+                r.bottom = r.bottom.max(s.b);
+                r.members.push(s);
+            }
+            None => rows.push(Row {
+                top: s.y,
+                bottom: s.b,
+                open,
+                members: vec![s],
+            }),
+        }
+    }
+    rows.sort_by(|a, b| a.top.total_cmp(&b.top));
+    rows.into_iter()
+        .map(|mut r| {
+            r.members.sort_by(|a, b| a.x.total_cmp(&b.x));
+            r.members
+        })
+        .collect()
+}
+
 pub fn group_lines(words: Vec<RawWord>) -> Doc {
+    let median = median_height(&words);
+    let gap = median * COLUMN_GAP;
     let mut groups: BTreeMap<(i64, i64, i64), Vec<RawWord>> = BTreeMap::new();
     for w in words {
         groups.entry((w.block, w.par, w.line)).or_default().push(w);
     }
+    let segs = groups
+        .into_values()
+        .flat_map(split_columns)
+        .filter_map(Segment::new)
+        .collect();
     let mut doc = Doc::default();
-    for seg in groups.into_values().flat_map(split_columns) {
-        let Some(head) = seg.first() else {
-            continue;
-        };
-        let x = seg.iter().map(|w| w.x).fold(f64::INFINITY, f64::min);
-        let y = seg.iter().map(|w| w.y).fold(f64::INFINITY, f64::min);
-        let r = seg
-            .iter()
-            .map(|w| w.x + w.w)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let b = seg
-            .iter()
-            .map(|w| w.y + w.h)
-            .fold(f64::NEG_INFINITY, f64::max);
-        let index = doc.lines.len();
-        let first = doc.words.len();
-        doc.lines.push(Line {
-            x,
-            y,
-            w: r - x,
-            h: b - y,
-            block: head.block,
-            par: head.par,
-            first,
-            last: first + seg.len() - 1,
-        });
-        doc.words.extend(seg.into_iter().map(|w| Word {
-            x: w.x,
-            y: w.y,
-            w: w.w,
-            h: w.h,
-            text: w.text,
-            line: index,
-        }));
+    for (row, members) in visual_rows(segs, median).into_iter().enumerate() {
+        let mut right: Option<f64> = None;
+        for seg in members {
+            let index = doc.lines.len();
+            let first = doc.words.len();
+            let tab = right.is_some_and(|r| seg.x - r > gap);
+            right = Some(right.map_or(seg.r, |r| r.max(seg.r)));
+            doc.lines.push(Line {
+                x: seg.x,
+                y: seg.y,
+                w: seg.r - seg.x,
+                h: seg.b - seg.y,
+                block: seg.block,
+                par: seg.par,
+                row,
+                tab,
+                first,
+                last: first + seg.words.len() - 1,
+            });
+            doc.words.extend(seg.words.into_iter().map(|w| Word {
+                x: w.x,
+                y: w.y,
+                w: w.w,
+                h: w.h,
+                text: w.text,
+                line: index,
+            }));
+        }
     }
     doc
 }
@@ -180,10 +264,12 @@ impl Doc {
         for i in a..end {
             let w = &self.words[i];
             if i > a {
-                out.push(if w.line != self.words[i - 1].line {
-                    '\n'
-                } else {
-                    ' '
+                let prev = self.words[i - 1].line;
+                out.push(match (&self.lines[prev], &self.lines[w.line]) {
+                    _ if prev == w.line => ' ',
+                    (p, l) if p.row != l.row => '\n',
+                    (_, l) if l.tab => '\t',
+                    _ => ' ',
                 });
             }
             out.push_str(&w.text);
@@ -288,11 +374,42 @@ mod tests {
         ]);
         let d = Doc::from_tsv(&t, 1.0);
         assert_eq!(d.lines.len(), 2);
-        assert_eq!(d.all_text(), "left col near\nright");
+        assert_eq!(d.all_text(), "left col near\tright");
         assert_eq!(d.lines[1].x, 300.0);
         assert_eq!(d.lines[1].first, 3);
     }
 
+    #[test]
+    fn merges_column_blocks_into_visual_rows() {
+        let t = tsv(&[
+            row(1, 1, 1, 0, 0, 40, 10, "Entry"),
+            row(1, 1, 2, 0, 20, 40, 10, "Entry"),
+            row(2, 1, 1, 45, 1, 30, 10, "150:"),
+            row(2, 1, 2, 45, 21, 30, 10, "151:"),
+            row(3, 1, 1, 200, 0, 40, 10, "light"),
+            row(3, 1, 2, 200, 19, 40, 10, "dark"),
+        ]);
+        let d = Doc::from_tsv(&t, 1.0);
+        assert_eq!(d.all_text(), "Entry 150:\tlight\nEntry 151:\tdark");
+        assert_eq!(d.lines.len(), 6);
+        assert_eq!(d.lines[2].row, 0);
+        assert_eq!(d.lines[3].row, 1);
+        assert_eq!(d.text_of(1, 3), "150:\tlight\nEntry");
+        assert_eq!(stats(&d.all_text()).0, 2);
+    }
+
+    #[test]
+    fn tall_noise_does_not_swallow_rows() {
+        let t = tsv(&[
+            row(1, 1, 1, 0, 0, 40, 10, "a"),
+            row(1, 1, 2, 0, 20, 40, 10, "b"),
+            row(2, 1, 1, 100, 0, 40, 10, "c"),
+            row(2, 1, 2, 100, 20, 40, 10, "d"),
+            row(3, 1, 1, 60, 2, 7, 30, "noise"),
+        ]);
+        let d = Doc::from_tsv(&t, 1.0);
+        assert_eq!(d.all_text(), "a\tc\nnoise\nb\td");
+    }
     #[test]
     fn median_uses_upper_middle() {
         let ws = parse_tsv(

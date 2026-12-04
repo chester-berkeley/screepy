@@ -217,13 +217,46 @@ fn ffmpeg(args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn non_empty(p: &Path) -> bool {
-    std::fs::metadata(p).is_ok_and(|m| m.len() > 0)
+pub const PROBE_ARGS: [&str; 9] = [
+    "-v",
+    "error",
+    "-select_streams",
+    "v:0",
+    "-count_packets",
+    "-show_entries",
+    "stream=nb_read_packets",
+    "-of",
+    "csv=p=0",
+];
+
+pub fn packet_count(probe: &str) -> u64 {
+    probe
+        .lines()
+        .find_map(|l| l.trim().trim_end_matches(',').parse().ok())
+        .unwrap_or(0)
+}
+
+fn has_frames(p: &Path, fallback_bytes: u64) -> bool {
+    let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    if size == 0 {
+        return false;
+    }
+    let probe = Command::new("ffprobe")
+        .args(PROBE_ARGS)
+        .arg(p)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output();
+    match probe {
+        Ok(o) => o.status.success() && packet_count(&String::from_utf8_lossy(&o.stdout)) > 0,
+        Err(_) => size >= fallback_bytes,
+    }
 }
 
 fn finish(plan: &Plan) -> Result<(PathBuf, Option<PathBuf>)> {
     let file = if plan.kind == Kind::Gif {
-        if !non_empty(&plan.file) {
+        if !has_frames(&plan.file, 1024) {
+            let _ = std::fs::remove_file(&plan.file);
             bail!("no recording");
         }
         let out = files::unique(&files::videos(&plan.config, plan.t)?, &plan.stamp, "gif");
@@ -232,10 +265,15 @@ fn finish(plan: &Plan) -> Result<(PathBuf, Option<PathBuf>)> {
         let dst = out.to_string_lossy().into_owned();
         let made = ffmpeg(&["-i", &src, "-vf", &filter, &dst]);
         let _ = std::fs::remove_file(&plan.file);
-        made?;
+        if made.is_err() || !has_frames(&out, 1) {
+            let _ = std::fs::remove_file(&out);
+            made?;
+            bail!("the gif has no frames");
+        }
         out
     } else {
-        if !non_empty(&plan.file) {
+        if !has_frames(&plan.file, 1024) {
+            let _ = std::fs::remove_file(&plan.file);
             bail!("no recording");
         }
         plan.file.clone()
@@ -747,5 +785,13 @@ mod tests {
         assert_eq!(clock(0), "0:00");
         assert_eq!(clock(65), "1:05");
         assert_eq!(clock(600), "10:00");
+    }
+
+    #[test]
+    fn counts_probe_packets() {
+        assert_eq!(packet_count("179\n"), 179);
+        assert_eq!(packet_count("42,\n"), 42);
+        assert_eq!(packet_count(""), 0);
+        assert_eq!(packet_count("N/A\n"), 0);
     }
 }

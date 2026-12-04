@@ -193,6 +193,10 @@ impl App {
         deliver::screen(self);
     }
 
+    pub fn set_capturing(&self, on: bool) {
+        self.freezing.set(on);
+    }
+
     pub fn dispatch(self: &Rc<Self>, cmd: Command) -> Reply {
         match cmd {
             Command::Open { kind } => self.open(kind),

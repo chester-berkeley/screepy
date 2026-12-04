@@ -2,7 +2,7 @@ mod grim;
 mod pixels;
 mod wayland;
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use anyhow::Result;
 use image::RgbaImage;
@@ -40,19 +40,28 @@ impl Frame {
     }
 }
 
-pub fn grab_unparked(output: &str) -> Result<RgbaImage> {
+static CAPTURE: Mutex<()> = Mutex::new(());
+
+fn capture_lock() -> MutexGuard<'static, ()> {
+    CAPTURE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+fn native_or_grim(output: &str) -> Result<RgbaImage> {
     wayland::grab(output).or_else(|e| {
         eprintln!("screepy: native capture failed ({e:#}), using grim");
         grim::grab(output)
     })
 }
 
+pub fn grab_unparked(output: &str) -> Result<RgbaImage> {
+    let _guard = capture_lock();
+    native_or_grim(output)
+}
+
 pub fn grab_output(output: &str, compositor: &dyn Compositor) -> Result<Frame> {
+    let _guard = capture_lock();
     let parked = compositor.park_pointer(output);
-    let result = wayland::grab(output).or_else(|e| {
-        eprintln!("screepy: native capture failed ({e:#}), using grim");
-        grim::grab(output)
-    });
+    let result = native_or_grim(output);
     if let Some(p) = parked {
         compositor.unpark_pointer(p);
     }

@@ -165,7 +165,7 @@ fn save(
     ctl: &AtomicU8,
 ) -> Result<(PathBuf, u32, u32)> {
     let cancelled = || ctl.load(Ordering::Relaxed) == CANCEL;
-    let path = files::unique(&files::pictures(config, t)?, &files::stamp(), "png");
+    let dir = files::pictures(config, t)?;
     let mut bytes = Vec::new();
     PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Adaptive)
         .write_image(
@@ -177,11 +177,11 @@ fn save(
     if cancelled() {
         bail!("cancelled");
     }
-    let tmp = path.with_extension("png.part");
-    std::fs::write(&tmp, &bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
-    std::fs::rename(&tmp, &path)?;
-    if cancelled() {
+    let path = files::reserve(&dir, &files::stamp(), "png")?;
+    let written = files::write_atomic(&path, &bytes);
+    if written.is_err() || cancelled() {
         let _ = std::fs::remove_file(&path);
+        written?;
         bail!("cancelled");
     }
     clipboard::snapshot("image/png", &bytes);

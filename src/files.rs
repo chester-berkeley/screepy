@@ -1,8 +1,9 @@
-use std::fs::File;
-use std::io::BufWriter;
+use std::fs::{File, OpenOptions};
+use std::io::{BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::{DynamicImage, ImageEncoder, RgbaImage};
 
@@ -80,15 +81,53 @@ pub fn clock() -> String {
     chrono::Local::now().format("%H:%M").to_string()
 }
 
-pub fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+fn candidates(dir: &Path, stem: &str, ext: &str) -> impl Iterator<Item = PathBuf> {
     let first = dir.join(format!("{stem}.{ext}"));
-    if !first.exists() {
-        return first;
-    }
-    (2..)
-        .map(|i| dir.join(format!("{stem}-{i}.{ext}")))
+    let rest = (2u32..).map(move |i| dir.join(format!("{stem}-{i}.{ext}")));
+    std::iter::once(first).chain(rest)
+}
+
+pub fn unique(dir: &Path, stem: &str, ext: &str) -> PathBuf {
+    candidates(dir, stem, ext)
+        .take(10_000)
         .find(|p| !p.exists())
-        .unwrap_or(first)
+        .unwrap_or_else(|| dir.join(format!("{stem}.{ext}")))
+}
+
+pub fn reserve(dir: &Path, stem: &str, ext: &str) -> Result<PathBuf> {
+    for p in candidates(dir, stem, ext).take(10_000) {
+        match OpenOptions::new().write(true).create_new(true).open(&p) {
+            Ok(_) => return Ok(p),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e).with_context(|| format!("cannot write {}", p.display())),
+        }
+    }
+    bail!("no free file name in {}", dir.display())
+}
+
+fn temp_name(path: &Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}-{n}.part", std::process::id()));
+    path.with_file_name(name)
+}
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    let tmp = temp_name(path);
+    let written = File::create(&tmp)
+        .with_context(|| format!("cannot write {}", tmp.display()))
+        .and_then(|f| {
+            let mut f = BufWriter::new(f);
+            f.write_all(bytes)?;
+            f.flush()?;
+            Ok(())
+        })
+        .and_then(|()| Ok(std::fs::rename(&tmp, path)?));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
@@ -106,14 +145,7 @@ pub fn encode_png(img: &RgbaImage) -> Result<Vec<u8>> {
 
 pub fn write_png(path: &Path, img: &RgbaImage) -> Result<Vec<u8>> {
     let bytes = encode_png(img)?;
-    let tmp = path.with_extension("png.part");
-    {
-        let mut f = BufWriter::new(
-            File::create(&tmp).with_context(|| format!("cannot write {}", tmp.display()))?,
-        );
-        std::io::Write::write_all(&mut f, &bytes)?;
-    }
-    std::fs::rename(&tmp, path)?;
+    write_atomic(path, &bytes)?;
     Ok(bytes)
 }
 
@@ -139,6 +171,23 @@ mod tests {
             file_uri(Path::new("/a b/ç.png")),
             "file:///a%20b/%C3%A7.png"
         );
+    }
+
+    #[test]
+    fn reserve_never_hands_out_a_name_twice() {
+        let dir = std::env::temp_dir().join(format!("screepy-reserve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let a = reserve(&dir, "shot", "png").unwrap();
+        let b = reserve(&dir, "shot", "png").unwrap();
+        assert_eq!(a, dir.join("shot.png"));
+        assert_eq!(b, dir.join("shot-2.png"));
+        assert_eq!(unique(&dir, "shot", "png"), dir.join("shot-3.png"));
+        write_atomic(&a, b"data").unwrap();
+        assert_eq!(std::fs::read(&a).unwrap(), b"data");
+        assert_ne!(temp_name(&a), temp_name(&a));
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
