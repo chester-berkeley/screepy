@@ -2,7 +2,10 @@ use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use gtk4::{gio, glib, prelude::*};
@@ -73,6 +76,8 @@ pub fn wf_args(
             "preset=veryfast",
             "-p",
             &format!("crf={crf}"),
+            "-p",
+            "color_range=tv",
             "-x",
             "yuv420p",
             "-f",
@@ -154,6 +159,7 @@ struct Plan {
     audio: bool,
     config: Config,
     t: &'static Strings,
+    pid: Arc<AtomicU32>,
 }
 
 enum Event {
@@ -191,6 +197,7 @@ fn record(epoch: u64, plan: &Plan) -> Result<()> {
         .stdout(Stdio::null())
         .spawn()
         .context("wf-recorder is not installed")?;
+    plan.pid.store(child.id(), Ordering::SeqCst);
     send(epoch, Event::Started(child.id()));
     child.wait()?;
     Ok(())
@@ -272,6 +279,7 @@ struct Session {
     pid: Cell<Option<u32>>,
     timer: RefCell<Option<glib::SourceId>>,
     plan: RefCell<Option<Plan>>,
+    worker: RefCell<Option<JoinHandle<()>>>,
     indicator: Option<Indicator>,
 }
 
@@ -440,6 +448,7 @@ impl Recorder {
             pid: Cell::new(None),
             timer: RefCell::new(None),
             plan: RefCell::new(None),
+            worker: RefCell::new(None),
             indicator: ind,
         });
         se.sync(app.t);
@@ -504,6 +513,7 @@ impl Recorder {
             audio: se.req.audio,
             config,
             t: app.t,
+            pid: Arc::new(AtomicU32::new(0)),
         };
         se.plan.replace(Some(job.clone()));
         let epoch = se.epoch;
@@ -516,9 +526,35 @@ impl Recorder {
                     send(epoch, Event::Failed);
                 }
             });
-        if spawned.is_err() {
-            self.end();
-            notify::send(app.t.app_rec, app.t.rec_failed, "");
+        match spawned {
+            Ok(handle) => {
+                se.worker.replace(Some(handle));
+            }
+            Err(_) => {
+                self.end();
+                notify::send(app.t.app_rec, app.t.rec_failed, "");
+            }
+        }
+    }
+
+    pub fn shutdown(&self) {
+        let Some(se) = self.session.take() else {
+            return;
+        };
+        se.close();
+        let pid = se.plan.borrow().as_ref().map(|p| p.pid.clone());
+        let Some(worker) = se.worker.take() else {
+            return;
+        };
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut signalled = false;
+        while !worker.is_finished() && Instant::now() < deadline {
+            let id = pid.as_ref().map_or(0, |p| p.load(Ordering::SeqCst));
+            if id != 0 && !signalled {
+                interrupt(Some(id));
+                signalled = true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
         }
     }
 
@@ -656,7 +692,7 @@ mod tests {
     }
 
     #[test]
-    fn recorder_arguments_match_the_reference() {
+    fn recorder_arguments() {
         let a = wf_args(
             &["-g".into(), "0,0 10x10".into()],
             60,
@@ -667,7 +703,7 @@ mod tests {
         assert_eq!(
             a.join(" "),
             "-y -g 0,0 10x10 -r 60 --audio-backend=pipewire --audio=alsa_output.usb.monitor \
-             -c libx264 -p preset=veryfast -p crf=20 -x yuv420p -f /v/a.mp4"
+             -c libx264 -p preset=veryfast -p crf=20 -p color_range=tv -x yuv420p -f /v/a.mp4"
         );
         let b = wf_args(
             &["-o".into(), "DP-1".into()],

@@ -38,6 +38,7 @@ pub struct App {
     pub scroller: Scroller,
     overlay: RefCell<Option<Overlay>>,
     freezing: Cell<bool>,
+    freeze_gen: Cell<u64>,
     system_dark: Cell<bool>,
 }
 
@@ -69,6 +70,7 @@ impl App {
             scroller: Scroller::new(),
             overlay: RefCell::new(None),
             freezing: Cell::new(false),
+            freeze_gen: Cell::new(0),
             system_dark: Cell::new(true),
         })
     }
@@ -110,6 +112,17 @@ impl App {
             .or_else(|| ui::monitors().into_iter().next())
     }
 
+    pub fn quit(&self) {
+        self.teardown();
+        ipc::remove_socket();
+        self.gtk.quit();
+    }
+
+    fn teardown(&self) {
+        self.scroller.shutdown();
+        self.recorder.shutdown();
+    }
+
     // ---- commands
 
     pub fn open(self: &Rc<Self>, kind: Kind) {
@@ -140,6 +153,7 @@ impl App {
         };
         let info = ui::output_info(&monitor);
         self.freezing.set(true);
+        let ticket = self.freeze_gen.get();
         let app = self.clone();
         glib::spawn_future_local(async move {
             let comp = app.compositor.clone();
@@ -151,6 +165,9 @@ impl App {
             })
             .await;
             app.freezing.set(false);
+            if app.freeze_gen.get() != ticket {
+                return;
+            }
             match job {
                 Ok(Ok((frame, windows))) => {
                     let o = Overlay::open(&app, kind, frame, info, &monitor, windows);
@@ -188,6 +205,9 @@ impl App {
                 }
             }
             Command::Cancel => {
+                if self.freezing.get() {
+                    self.freeze_gen.set(self.freeze_gen.get() + 1);
+                }
                 self.scroller.cancel(self);
                 if let Some(o) = self.overlay() {
                     o.cancel();
@@ -216,10 +236,7 @@ impl App {
                 }
             }
             Command::Ping => {}
-            Command::Quit => {
-                ipc::remove_socket();
-                self.gtk.quit();
-            }
+            Command::Quit => self.quit(),
         }
         Reply::ok()
     }
@@ -263,11 +280,21 @@ pub fn run_daemon() -> glib::ExitCode {
             return;
         }
         std::mem::forget(g.hold());
+        for sig in [rustix::process::Signal::TERM, rustix::process::Signal::INT] {
+            glib_unix::unix_signal_add_local(sig.as_raw(), || {
+                if let Some(app) = current() {
+                    app.quit();
+                }
+                glib::ControlFlow::Break
+            });
+        }
     });
     gtk.connect_activate(|_| {});
     gtk.connect_shutdown(|_| {
+        if let Some(app) = APP.with(|a| a.replace(None)) {
+            app.teardown();
+        }
         ipc::remove_socket();
-        APP.with(|a| a.replace(None));
     });
     gtk.run_with_args(&[] as &[&str])
 }

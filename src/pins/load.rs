@@ -21,17 +21,49 @@ fn is_gif(path: &Path) -> Result<bool> {
     Ok(reader.format() == Some(ImageFormat::Gif))
 }
 
+pub const FRAME_BUDGET: usize = 160 << 20;
+
+pub fn thin<I>(frames: I, budget: usize) -> Result<Vec<(RgbaImage, u32)>>
+where
+    I: Iterator<Item = Result<(RgbaImage, u32)>>,
+{
+    let mut kept: Vec<(RgbaImage, u32)> = Vec::new();
+    let mut stride = 1usize;
+    let mut bytes = 0usize;
+    for (i, frame) in frames.enumerate() {
+        let (img, delay) = frame?;
+        if i % stride != 0 {
+            if let Some(last) = kept.last_mut() {
+                last.1 = last.1.saturating_add(delay);
+            }
+            continue;
+        }
+        bytes += img.as_raw().len();
+        kept.push((img, delay));
+        while bytes > budget && kept.len() > 1 {
+            let mut merged = Vec::with_capacity(kept.len() / 2 + 1);
+            let mut it = kept.into_iter();
+            while let Some((img, d)) = it.next() {
+                let extra = it.next().map_or(0, |n| n.1);
+                merged.push((img, d.saturating_add(extra)));
+            }
+            kept = merged;
+            stride *= 2;
+            bytes = kept.iter().map(|k| k.0.as_raw().len()).sum();
+        }
+    }
+    Ok(kept)
+}
+
 pub fn decode_frames(path: &Path) -> Result<Vec<(RgbaImage, u32)>> {
     if is_gif(path)? {
         let decoder = GifDecoder::new(BufReader::new(File::open(path)?))?;
-        let frames = decoder.into_frames().collect_frames()?;
-        let out: Vec<_> = frames
-            .into_iter()
-            .map(|f| {
-                let (n, d) = f.delay().numer_denom_ms();
-                (f.into_buffer(), frame_delay(n, d))
-            })
-            .collect();
+        let frames = decoder.into_frames().map(|f| {
+            let f = f?;
+            let (n, d) = f.delay().numer_denom_ms();
+            Ok((f.into_buffer(), frame_delay(n, d)))
+        });
+        let out = thin(frames, FRAME_BUDGET)?;
         if !out.is_empty() {
             return Ok(out);
         }
@@ -58,6 +90,21 @@ mod tests {
         assert_eq!(frame_delay(10, 1), SLOW_DELAY_MS);
         assert_eq!(frame_delay(70, 1), 70);
         assert_eq!(frame_delay(1, 0), SLOW_DELAY_MS);
+    }
+
+    #[test]
+    fn thinning_keeps_memory_and_duration_bounded() {
+        let frame = |i: u8| Ok((RgbaImage::from_pixel(2, 2, image::Rgba([i, 0, 0, 255])), 10));
+        let all = thin((0..10).map(frame), 1000).unwrap();
+        assert_eq!(all.len(), 10);
+        let few = thin((0..10).map(frame), 16 * 3).unwrap();
+        assert!(few.len() <= 3);
+        assert_eq!(few.iter().map(|f| f.1).sum::<u32>(), 100);
+        assert_eq!(few[0].0.get_pixel(0, 0).0[0], 0);
+        assert_eq!(few[1].0.get_pixel(0, 0).0[0], 4);
+        let one = thin((0..5).map(frame), 1).unwrap();
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].1, 50);
     }
 
     #[test]

@@ -1,9 +1,12 @@
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::fd::{AsFd, OwnedFd};
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use image::RgbaImage;
+use rustix::event::{PollFd, PollFlags};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{GlobalListContents, registry_queue_init};
 use wayland_client::protocol::{wl_buffer, wl_output, wl_registry, wl_shm, wl_shm_pool};
 use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, delegate_noop};
@@ -143,15 +146,48 @@ fn read_buffer(mut buf: Buffer) -> Result<RgbaImage> {
     to_rgba(&data, &buf.layout)
 }
 
+const WAIT: Duration = Duration::from_secs(2);
+
 fn wait<F: Fn(&State) -> bool>(
     queue: &mut EventQueue<State>,
     state: &mut State,
     until: F,
 ) -> Result<()> {
-    while !until(state) {
-        queue.blocking_dispatch(state)?;
+    let deadline = Instant::now() + WAIT;
+    loop {
+        queue.dispatch_pending(state)?;
+        if until(state) {
+            return Ok(());
+        }
+        queue.flush()?;
+        let Some(guard) = queue.prepare_read() else {
+            continue;
+        };
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            bail!("the compositor did not deliver the frame in time");
+        }
+        let timeout = rustix::event::Timespec {
+            tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+            tv_nsec: i64::from(left.subsec_nanos()),
+        };
+        let ready = {
+            let fd = guard.connection_fd();
+            let mut fds = [PollFd::new(&fd, PollFlags::IN | PollFlags::ERR)];
+            match rustix::event::poll(&mut fds, Some(&timeout)) {
+                Ok(n) => n > 0,
+                Err(rustix::io::Errno::INTR) => false,
+                Err(e) => return Err(e.into()),
+            }
+        };
+        if ready {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
     }
-    Ok(())
 }
 
 fn grab_ext(

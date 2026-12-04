@@ -370,8 +370,8 @@ impl PinLayer {
             let Some(l) = w.upgrade() else { return };
             let frames: Vec<(gdk::Texture, u32)> = match decoded {
                 Ok(Ok(frames)) => frames
-                    .iter()
-                    .map(|(img, d)| (kit::texture(img), *d))
+                    .into_iter()
+                    .map(|(img, d)| (kit::texture(&img), d))
                     .collect(),
                 _ => gdk::Texture::from_filename(&path)
                     .map(|t| vec![(t, 0)])

@@ -1,9 +1,13 @@
-use std::io::Read;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
+use rustix::event::{PollFd, PollFlags};
 use wl_clipboard_rs::copy::{self, MimeType, Options, Source};
 use wl_clipboard_rs::paste;
 
@@ -14,14 +18,42 @@ const READ_TIMEOUT: Duration = Duration::from_secs(2);
 
 // ---- copy
 
-fn put(bytes: Vec<u8>, mime: &str, sensitive: bool) -> Result<()> {
+pub fn serve(bytes: Vec<u8>, mime: &str, sensitive: bool) -> Result<()> {
     let mut opts = Options::new();
+    opts.foreground(true);
     opts.sensitive(sensitive);
-    opts.copy(
-        Source::Bytes(bytes.into_boxed_slice()),
-        MimeType::Specific(mime.to_owned()),
-    )?;
+    let mime = match mime {
+        "text/plain;charset=utf-8" => MimeType::Text,
+        m => MimeType::Specific(m.to_owned()),
+    };
+    opts.copy(Source::Bytes(bytes.into_boxed_slice()), mime)?;
     Ok(())
+}
+
+fn put(bytes: Vec<u8>, mime: &str, sensitive: bool) -> Result<()> {
+    let exe = std::env::current_exe().context("cannot locate the screepy binary")?;
+    let mut cmd = Command::new(exe);
+    cmd.arg("serve-clipboard").arg(mime);
+    if sensitive {
+        cmd.arg("--sensitive");
+    }
+    let mut child = cmd
+        .process_group(0)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .context("cannot start the clipboard helper")?;
+    let written = child
+        .stdin
+        .take()
+        .context("no pipe to the clipboard helper")
+        .and_then(|mut pipe| Ok(pipe.write_all(&bytes)?));
+    std::thread::Builder::new()
+        .name("screepy-clip-wait".into())
+        .spawn(move || {
+            let _ = child.wait();
+        })?;
+    written
 }
 
 pub fn copy_png(bytes: Vec<u8>) -> Result<()> {
@@ -29,16 +61,11 @@ pub fn copy_png(bytes: Vec<u8>) -> Result<()> {
 }
 
 pub fn copy_text(text: &str) -> Result<()> {
-    let opts = Options::new();
-    opts.copy(Source::Bytes(text.as_bytes().into()), MimeType::Text)?;
-    Ok(())
+    put(text.as_bytes().to_vec(), "text/plain;charset=utf-8", false)
 }
 
 pub fn copy_secret(text: &str) -> Result<()> {
-    let mut opts = Options::new();
-    opts.sensitive(true);
-    opts.copy(Source::Bytes(text.as_bytes().into()), MimeType::Text)?;
-    Ok(())
+    put(text.as_bytes().to_vec(), "text/plain;charset=utf-8", true)
 }
 
 pub fn copy_file(path: &Path) -> Result<()> {
@@ -83,18 +110,44 @@ fn offered_types() -> Vec<String> {
 }
 
 fn read_clip(mime: &str) -> Option<Vec<u8>> {
-    let mime = mime.to_owned();
-    with_timeout(move || {
-        let (mut pipe, _) = paste::get_contents(
-            paste::ClipboardType::Regular,
-            paste::Seat::Unspecified,
-            paste::MimeType::Specific(&mime),
-        )
-        .ok()?;
-        let mut data = Vec::new();
-        pipe.read_to_end(&mut data).ok()?;
-        Some(data)
-    })
+    let (pipe, _) = paste::get_contents(
+        paste::ClipboardType::Regular,
+        paste::Seat::Unspecified,
+        paste::MimeType::Specific(mime),
+    )
+    .ok()?;
+    read_until(pipe, Instant::now() + READ_TIMEOUT)
+}
+
+fn read_until(pipe: impl Read + AsFd, deadline: Instant) -> Option<Vec<u8>> {
+    let mut pipe = pipe;
+    let flags = rustix::fs::fcntl_getfl(&pipe).ok()?;
+    rustix::fs::fcntl_setfl(&pipe, flags | rustix::fs::OFlags::NONBLOCK).ok()?;
+    let mut data = Vec::new();
+    let mut chunk = [0u8; 64 * 1024];
+    loop {
+        match pipe.read(&mut chunk) {
+            Ok(0) => return Some(data),
+            Ok(n) => data.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                let left = deadline.saturating_duration_since(Instant::now());
+                if left.is_zero() {
+                    return None;
+                }
+                let timeout = rustix::event::Timespec {
+                    tv_sec: i64::try_from(left.as_secs()).unwrap_or(i64::MAX),
+                    tv_nsec: i64::from(left.subsec_nanos()),
+                };
+                let mut fds = [PollFd::new(&pipe, PollFlags::IN)];
+                match rustix::event::poll(&mut fds, Some(&timeout)) {
+                    Ok(_) | Err(rustix::io::Errno::INTR) => {}
+                    Err(_) => return None,
+                }
+            }
+            Err(_) => return None,
+        }
+    }
 }
 
 pub fn pick_type(types: &[String]) -> Option<&str> {
@@ -255,6 +308,22 @@ mod tests {
         assert_eq!(mime_for(Path::new("/a/b.jpeg")), "image/jpeg");
         assert_eq!(mime_for(Path::new("/a/b.mp4")), "text/uri-list");
         assert_eq!(mime_for(Path::new("/a/b")), "text/uri-list");
+    }
+
+    #[test]
+    fn pipe_reads_end_at_the_deadline() {
+        let (r, mut w) = std::io::pipe().unwrap();
+        w.write_all(b"abc").unwrap();
+        drop(w);
+        assert_eq!(
+            read_until(r, Instant::now() + READ_TIMEOUT).unwrap(),
+            b"abc"
+        );
+        let (r, w) = std::io::pipe().unwrap();
+        let t0 = Instant::now();
+        assert!(read_until(r, t0 + Duration::from_millis(50)).is_none());
+        assert!(t0.elapsed() < Duration::from_secs(1));
+        drop(w);
     }
 
     #[test]

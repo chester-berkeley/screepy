@@ -117,6 +117,12 @@ printed."
         #[arg(value_hint = clap::ValueHint::DirPath)]
         dir: Option<PathBuf>,
     },
+    #[command(hide = true, about = "Serve clipboard data read from standard input")]
+    ServeClipboard {
+        mime: String,
+        #[arg(long)]
+        sensitive: bool,
+    },
     #[command(external_subcommand)]
     External(Vec<String>),
 }
@@ -260,7 +266,7 @@ fn words(cmd: &Cmd) -> Vec<String> {
         Cmd::Ping => w("ping"),
         Cmd::Quit => w("quit"),
         Cmd::External(args) => args.clone(),
-        Cmd::Completions { .. } | Cmd::Manpage { .. } => Vec::new(),
+        Cmd::Completions { .. } | Cmd::Manpage { .. } | Cmd::ServeClipboard { .. } => Vec::new(),
     }
 }
 
@@ -268,12 +274,17 @@ pub enum Action {
     Run(Invocation),
     Completions(Shell),
     Manpage(Option<PathBuf>),
+    ServeClipboard { mime: String, sensitive: bool },
 }
 
 pub fn action(cli: &Cli) -> Result<Action, String> {
     match &cli.command {
         Cmd::Completions { shell } => Ok(Action::Completions(*shell)),
         Cmd::Manpage { dir } => Ok(Action::Manpage(dir.clone())),
+        Cmd::ServeClipboard { mime, sensitive } => Ok(Action::ServeClipboard {
+            mime: mime.clone(),
+            sensitive: *sensitive,
+        }),
         cmd => ipc::parse_args(&words(cmd)).map(Action::Run),
     }
 }

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use gtk4::{gdk, glib, gsk, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 use image::codecs::png::{CompressionType, FilterType, PngEncoder};
@@ -49,6 +49,7 @@ enum Event {
         preview: Option<RgbaImage>,
     },
     State(Step),
+    Saving,
     Saved {
         path: PathBuf,
         w: u32,
@@ -137,7 +138,14 @@ fn work(job: Job) {
             _ => {}
         }
     }
-    let ev = match st.into_image().map(|img| save(&img, &job.config, job.t)) {
+    if job.ctl.load(Ordering::Relaxed) == CANCEL {
+        return;
+    }
+    send(job.epoch, Event::Saving);
+    let ev = match st
+        .into_image()
+        .map(|img| save(&img, &job.config, job.t, &job.ctl))
+    {
         Some(Ok((path, w, h))) => Event::Saved { path, w, h },
         Some(Err(e)) => {
             eprintln!("screepy: {e:#}");
@@ -150,7 +158,13 @@ fn work(job: Job) {
     }
 }
 
-fn save(img: &RgbImage, config: &Config, t: &Strings) -> Result<(PathBuf, u32, u32)> {
+fn save(
+    img: &RgbImage,
+    config: &Config,
+    t: &Strings,
+    ctl: &AtomicU8,
+) -> Result<(PathBuf, u32, u32)> {
+    let cancelled = || ctl.load(Ordering::Relaxed) == CANCEL;
     let path = files::unique(&files::pictures(config, t)?, &files::stamp(), "png");
     let mut bytes = Vec::new();
     PngEncoder::new_with_quality(&mut bytes, CompressionType::Fast, FilterType::Adaptive)
@@ -160,9 +174,16 @@ fn save(img: &RgbImage, config: &Config, t: &Strings) -> Result<(PathBuf, u32, u
             img.height(),
             image::ExtendedColorType::Rgb8,
         )?;
+    if cancelled() {
+        bail!("cancelled");
+    }
     let tmp = path.with_extension("png.part");
     std::fs::write(&tmp, &bytes).with_context(|| format!("cannot write {}", tmp.display()))?;
     std::fs::rename(&tmp, &path)?;
+    if cancelled() {
+        let _ = std::fs::remove_file(&path);
+        bail!("cancelled");
+    }
     clipboard::snapshot("image/png", &bytes);
     clipboard::copy_png(bytes)?;
     Ok((path, img.width(), img.height()))
@@ -562,6 +583,10 @@ impl Scroller {
         }
     }
 
+    pub fn shutdown(&self) {
+        self.end();
+    }
+
     pub fn cancel(&self, _app: &Rc<App>) {
         if self
             .current()
@@ -585,6 +610,10 @@ impl Scroller {
             }
             Event::State(step) => {
                 se.status.set(step);
+                se.sync(t);
+            }
+            Event::Saving => {
+                se.phase.set(Phase::Saving);
                 se.sync(t);
             }
             Event::Saved { path, w, h } => {

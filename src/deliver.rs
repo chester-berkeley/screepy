@@ -43,7 +43,9 @@ pub fn store_photo(
     if copy_only {
         clear_clips(&path);
     }
-    clipboard::snapshot("image/png", &bytes);
+    if !copy_only {
+        clipboard::snapshot("image/png", &bytes);
+    }
     clipboard::copy_png(bytes)?;
     Ok(path)
 }

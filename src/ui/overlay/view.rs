@@ -58,7 +58,7 @@ pub fn paint(o: &Overlay, w: &PaintArea, s: &gtk4::Snapshot, width: f64, height:
             draw::pill(s, w, &label, x, y, &t, 1.0);
         }
     }
-    if chrome.loupe && inside {
+    if chrome.loupe && inside && o.hovering() {
         loupe(o, w, s, width, height, &t);
     }
 }

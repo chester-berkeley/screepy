@@ -42,6 +42,7 @@ struct State {
     phase: Phase,
     op: Option<Op>,
     last_press: Option<(Instant, Point, i32)>,
+    what: Option<String>,
 }
 
 pub struct Inner {
@@ -58,6 +59,7 @@ pub struct Inner {
     st: RefCell<State>,
     layer: RefCell<Option<Rc<dyn OverlayLayer>>>,
     closed: Cell<bool>,
+    hovering: Cell<bool>,
 }
 
 #[derive(Clone)]
@@ -159,9 +161,11 @@ impl Overlay {
                 phase: Phase::Aim,
                 op: None,
                 last_press: None,
+                what: None,
             }),
             layer: RefCell::new(None),
             closed: Cell::new(false),
+            hovering: Cell::new(false),
         });
         let o = Overlay(inner);
         slot.replace(Some(o.downgrade()));
@@ -196,11 +200,20 @@ impl Overlay {
         let hover = gtk4::EventControllerMotion::new();
         let weak = self.downgrade();
         hover.connect_enter(move |_, x, y| {
-            if let Some(o) = weak.upgrade()
-                && o.0.st.borrow().op.is_none()
-            {
+            let Some(o) = weak.upgrade() else {
+                return;
+            };
+            o.0.hovering.set(true);
+            if o.0.st.borrow().op.is_none() {
                 let p = o.clamp(x, y);
                 o.motion(p);
+            }
+        });
+        let weak = self.downgrade();
+        hover.connect_leave(move |_| {
+            if let Some(o) = weak.upgrade() {
+                o.0.hovering.set(false);
+                o.queue_draw();
             }
         });
         self.0.canvas.add_controller(hover);
@@ -337,12 +350,24 @@ impl Overlay {
     }
 
     pub fn what(&self) -> String {
+        {
+            let st = self.0.st.borrow();
+            if st.phase == Phase::Adjust
+                && let Some(w) = &st.what
+            {
+                return w.clone();
+            }
+        }
         let mode = self.mode();
         format!(
             "{} · {}",
             self.0.app.t.modes[mode.index()],
             crate::files::clock()
         )
+    }
+
+    pub fn hovering(&self) -> bool {
+        self.0.hovering.get()
     }
 
     pub fn queue_draw(&self) {
@@ -514,8 +539,10 @@ impl Overlay {
                 app.scroller.start(&app, req);
             }
             Kind::Photo if !quick && delay == 0 => {
+                let what = self.what();
                 {
                     let mut st = self.0.st.borrow_mut();
+                    st.what = Some(what);
                     st.drag = r;
                     st.mode = Mode::Region;
                     st.phase = Phase::Adjust;
@@ -614,7 +641,10 @@ impl Overlay {
         };
         let p = self.clamp(x, y);
         match ev.event_type() {
-            gdk::EventType::MotionNotify => self.motion(p),
+            gdk::EventType::MotionNotify => {
+                self.0.hovering.set(true);
+                self.motion(p);
+            }
             gdk::EventType::ButtonPress => {
                 let button = ev
                     .downcast_ref::<gdk::ButtonEvent>()
@@ -689,6 +719,7 @@ impl Overlay {
             let mut st = self.0.st.borrow_mut();
             st.phase = Phase::Aim;
             st.mode = Mode::Region;
+            st.what = None;
             drop(st);
             self.sync_bar();
         } else if mode != Mode::Region {

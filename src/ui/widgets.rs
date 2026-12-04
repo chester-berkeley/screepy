@@ -51,16 +51,18 @@ impl Icon {
 
 // ---- tooltip
 
-pub fn attach_tip(widget: &impl IsA<gtk4::Widget>, text: &str, keys: &str) {
+pub type TipText = Rc<RefCell<(String, String)>>;
+
+pub fn attach_tip(widget: &impl IsA<gtk4::Widget>, text: &str, keys: &str) -> TipText {
     let widget = widget.as_ref();
-    if text.is_empty() {
-        widget.set_has_tooltip(false);
-        return;
-    }
-    let text = text.to_owned();
-    let keys = keys.to_owned();
-    widget.set_has_tooltip(true);
+    let cell: TipText = Rc::new(RefCell::new((text.to_owned(), keys.to_owned())));
+    widget.set_has_tooltip(!text.is_empty());
+    let state = cell.clone();
     widget.connect_query_tooltip(move |_, _, _, _, tip| {
+        let (text, keys) = state.borrow().clone();
+        if text.is_empty() {
+            return false;
+        }
         let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         row.add_css_class("screepy-tip");
         row.append(&gtk4::Label::new(Some(&text)));
@@ -76,6 +78,7 @@ pub fn attach_tip(widget: &impl IsA<gtk4::Widget>, text: &str, keys: &str) {
         tip.set_custom(Some(&row));
         true
     });
+    cell
 }
 
 // ---- tool button
@@ -92,6 +95,7 @@ pub struct ToolButton {
     pub button: gtk4::Button,
     icon: Icon,
     label: gtk4::Label,
+    tip: TipText,
 }
 
 impl ToolButton {
@@ -110,11 +114,12 @@ impl ToolButton {
         row.append(&ic.area);
         row.append(&label);
         button.set_child(Some(&row));
-        attach_tip(&button, tip, keys);
+        let tip = attach_tip(&button, tip, keys);
         Self {
             button,
             icon: ic,
             label,
+            tip,
         }
     }
 
@@ -123,7 +128,8 @@ impl ToolButton {
     }
 
     pub fn set_tip(&self, tip: &str, keys: &str) {
-        attach_tip(&self.button, tip, keys);
+        self.tip.replace((tip.to_owned(), keys.to_owned()));
+        self.button.set_has_tooltip(!tip.is_empty());
     }
 
     pub fn set_label(&self, text: &str) {

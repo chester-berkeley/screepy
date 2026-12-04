@@ -6,7 +6,16 @@ use screepy::ipc::{self, Invocation};
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
-    match cli::action(&cli) {
+    let action = cli::action(&cli);
+    if matches!(
+        action,
+        Ok(Action::Run(Invocation::Daemon | Invocation::Send(_)))
+    ) && let Err(e) = screepy::files::ensure_runtime_dir()
+    {
+        eprintln!("screepy: {e:#}");
+        return ExitCode::FAILURE;
+    }
+    match action {
         Ok(Action::Run(Invocation::Daemon)) => {
             if screepy::app::run_daemon() == gtk4::glib::ExitCode::SUCCESS {
                 ExitCode::SUCCESS
@@ -32,6 +41,20 @@ fn main() -> ExitCode {
         Ok(Action::Completions(shell)) => {
             cli::completions(shell, &mut std::io::stdout().lock());
             ExitCode::SUCCESS
+        }
+        Ok(Action::ServeClipboard { mime, sensitive }) => {
+            let mut data = Vec::new();
+            if let Err(e) = std::io::Read::read_to_end(&mut std::io::stdin(), &mut data) {
+                eprintln!("screepy: {e}");
+                return ExitCode::FAILURE;
+            }
+            match screepy::clipboard::serve(data, &mime, sensitive) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("screepy: {e:#}");
+                    ExitCode::FAILURE
+                }
+            }
         }
         Ok(Action::Manpage(dir)) => match cli::manpages(dir.as_deref()) {
             Ok(()) => ExitCode::SUCCESS,

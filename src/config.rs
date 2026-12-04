@@ -217,7 +217,13 @@ thread_local! {
 }
 
 pub fn watch<F: Fn() + 'static>(on_change: F) {
-    let file = gio::File::for_path(Config::path());
+    let path = Config::path();
+    if let Some(dir) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        eprintln!("screepy: cannot create {}: {e}", dir.display());
+    }
+    let file = gio::File::for_path(&path);
     let monitor =
         match file.monitor_file(gio::FileMonitorFlags::WATCH_MOVES, gio::Cancellable::NONE) {
             Ok(m) => m,

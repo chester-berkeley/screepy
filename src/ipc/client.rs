@@ -1,5 +1,6 @@
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
+use std::os::unix::process::CommandExt;
 use std::process::{Command as Process, Stdio};
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,7 @@ fn spawn_daemon() -> Result<UnixStream> {
     let exe = std::env::current_exe().context("cannot locate the screepy binary")?;
     Process::new(exe)
         .arg("daemon")
+        .process_group(0)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
