@@ -130,6 +130,30 @@ git clone https://github.com/erencanucarr/screepy
 cd screepy/packaging/aur && makepkg -si
 ```
 
+### Debian and Ubuntu
+
+Download the `.deb` for your architecture from the
+[latest release](https://github.com/erencanucarr/screepy/releases) and install it with apt,
+which pulls in GTK 4, gtk4-layer-shell and the tools for OCR, QR codes and recording:
+
+```sh
+sudo apt install ./screepy_*_amd64.deb
+```
+
+It needs Debian 13 (trixie) or newer, or Ubuntu 25.04 or newer.
+
+### Fedora
+
+Download the `.rpm` for your architecture from the
+[latest release](https://github.com/erencanucarr/screepy/releases) and install it with dnf:
+
+```sh
+sudo dnf install ./screepy-*.x86_64.rpm
+```
+
+It needs Fedora 42 or newer. Fedora's `ffmpeg-free` cannot encode H.264, so recording needs
+`ffmpeg` from [RPM Fusion](https://rpmfusion.org/Howto/Multimedia).
+
 ### Prebuilt binaries
 
 Every [release](https://github.com/erencanucarr/screepy/releases) has a `.tar.gz` for x86_64

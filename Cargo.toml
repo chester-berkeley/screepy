@@ -36,3 +36,56 @@ opt-level = 3
 
 [profile.release]
 lto = "thin"
+
+[package.metadata.deb]
+maintainer = "Eren Can Ucar <116668477+erencanucarr@users.noreply.github.com>"
+copyright = "2026, Eren Can Ucar"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+screepy captures areas, windows and screens from a frozen frame, annotates them, pins them \
+above your windows, reads text and QR codes, records MP4 and GIF, and stitches scrolling \
+captures. It runs on Hyprland, Sway and other wlr-layer-shell compositors."""
+section = "graphics"
+priority = "optional"
+depends = "$auto"
+recommends = "tesseract-ocr, tesseract-ocr-eng, zbar-tools, wf-recorder, ffmpeg, wireplumber, libnotify-bin, xdg-utils"
+suggests = "grim, wl-clipboard"
+assets = [
+  ["target/release/screepy", "usr/bin/", "755"],
+  ["target/dist/man/*.1.gz", "usr/share/man/man1/", "644"],
+  ["target/dist/completions/screepy.bash", "usr/share/bash-completion/completions/screepy", "644"],
+  ["target/dist/completions/_screepy", "usr/share/zsh/vendor-completions/", "644"],
+  ["target/dist/completions/screepy.fish", "usr/share/fish/vendor_completions.d/", "644"],
+  ["README.md", "usr/share/doc/screepy/", "644"],
+]
+
+[package.metadata.generate-rpm]
+summary = "Screenshot, recording, OCR and QR tool for layer-shell Wayland compositors"
+auto-req = "builtin"
+assets = [
+  { source = "target/release/screepy", dest = "/usr/bin/screepy", mode = "755" },
+  { source = "target/dist/man/*.1.gz", dest = "/usr/share/man/man1/", mode = "644", doc = true },
+  { source = "target/dist/completions/screepy.bash", dest = "/usr/share/bash-completion/completions/screepy", mode = "644" },
+  { source = "target/dist/completions/_screepy", dest = "/usr/share/zsh/site-functions/_screepy", mode = "644" },
+  { source = "target/dist/completions/screepy.fish", dest = "/usr/share/fish/vendor_completions.d/screepy.fish", mode = "644" },
+  { source = "LICENSE", dest = "/usr/share/licenses/screepy/LICENSE", mode = "644", doc = true },
+  { source = "README.md", dest = "/usr/share/doc/screepy/README.md", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+gtk4 = ">= 4.14"
+gtk4-layer-shell = "*"
+
+[package.metadata.generate-rpm.recommends]
+tesseract = "*"
+tesseract-langpack-eng = "*"
+zbar = "*"
+wf-recorder = "*"
+ffmpeg-free = "*"
+wireplumber = "*"
+libnotify = "*"
+xdg-utils = "*"
+
+[package.metadata.generate-rpm.suggests]
+grim = "*"
+wl-clipboard = "*"

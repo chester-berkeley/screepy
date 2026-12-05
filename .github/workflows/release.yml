@@ -3,6 +3,7 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -29,27 +30,83 @@ jobs:
             ca-certificates curl build-essential pkg-config \
             libgtk-4-dev libgtk4-layer-shell-dev libwayland-dev libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@stable
+      - name: Install packagers
+        run: cargo install --locked cargo-deb cargo-generate-rpm
       - name: Build
         run: cargo build --release --locked
+      - name: Generate man pages and completions
+        run: |
+          mkdir -p target/dist/man target/dist/completions
+          target/release/screepy manpage target/dist/man
+          gzip -9n target/dist/man/*.1
+          target/release/screepy completions bash > target/dist/completions/screepy.bash
+          target/release/screepy completions zsh > target/dist/completions/_screepy
+          target/release/screepy completions fish > target/dist/completions/screepy.fish
       - name: Package
         run: |
           name="screepy-${GITHUB_REF_NAME}-${{ matrix.arch }}-linux"
           mkdir -p "$name/man" "$name/completions"
           cp target/release/screepy LICENSE README.md "$name/"
           target/release/screepy manpage "$name/man"
-          target/release/screepy completions bash > "$name/completions/screepy.bash"
-          target/release/screepy completions zsh > "$name/completions/_screepy"
-          target/release/screepy completions fish > "$name/completions/screepy.fish"
+          cp target/dist/completions/* "$name/completions/"
           tar -czf "$name.tar.gz" "$name"
-          sha256sum "$name.tar.gz" > "$name.tar.gz.sha256"
+          cargo deb --no-build --output .
+          cargo generate-rpm --output .
+          for f in "$name.tar.gz" *.deb *.rpm; do sha256sum "$f" > "$f.sha256"; done
+          ls -l
       - uses: actions/upload-artifact@v5
         with:
           name: ${{ matrix.arch }}
-          path: screepy-*.tar.gz*
+          path: |
+            screepy-*.tar.gz*
+            screepy*.deb*
+            screepy*.rpm*
+
+  verify:
+    name: install on ${{ matrix.image }} ${{ matrix.arch }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    container: ${{ matrix.image }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { image: "debian:trixie", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "ubuntu:rolling", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "fedora:latest", arch: x86_64, runner: ubuntu-24.04 }
+          - { image: "debian:trixie", arch: aarch64, runner: ubuntu-24.04-arm }
+          - { image: "fedora:latest", arch: aarch64, runner: ubuntu-24.04-arm }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with:
+          name: ${{ matrix.arch }}
+      - name: Install the .deb
+        if: ${{ !startsWith(matrix.image, 'fedora') }}
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          apt-get update
+          apt-get install -y ./screepy_*.deb sway
+          dpkg-deb -f screepy_*.deb Depends
+          for p in $(dpkg-deb -f screepy_*.deb Recommends Suggests | sed 's/^[A-Za-z]*: //' | tr -d ','); do
+            apt-cache show "$p" >/dev/null || { echo "missing package: $p"; exit 1; }
+          done
+      - name: Install the .rpm
+        if: ${{ startsWith(matrix.image, 'fedora') }}
+        run: |
+          dnf install -y ./screepy-*.rpm sway
+          rpm -qp --requires screepy-*.rpm
+          for p in $(rpm -qp --recommends --suggests screepy-*.rpm); do
+            dnf -q repoquery "$p" | grep -q . || { echo "missing package: $p"; exit 1; }
+          done
+      - name: Smoke test
+        run: packaging/smoke.sh
 
   publish:
     name: publish
-    needs: build
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v5
@@ -62,4 +119,4 @@ jobs:
           if ! gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "screepy $GITHUB_REF_NAME" --generate-notes
           fi
-          gh release upload "$GITHUB_REF_NAME" screepy-*.tar.gz* --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$GITHUB_REF_NAME" screepy-*.tar.gz* screepy*.deb* screepy*.rpm* --repo "$GITHUB_REPOSITORY" --clobber
