@@ -97,6 +97,7 @@ jobs:
         if: ${{ startsWith(matrix.image, 'fedora') }}
         run: |
           dnf install -y --setopt=tsflags= ./screepy-*.rpm sway
+          install -m755 "$(command -v sway)" /usr/local/bin/sway
           rpm -qp --requires screepy-*.rpm
           for p in $(rpm -qp --recommends --suggests screepy-*.rpm); do
             dnf -q repoquery "$p" | grep -q . || { echo "missing package: $p"; exit 1; }
