@@ -96,7 +96,7 @@ jobs:
       - name: Install the .rpm
         if: ${{ startsWith(matrix.image, 'fedora') }}
         run: |
-          dnf install -y ./screepy-*.rpm sway
+          dnf install -y --setopt=tsflags= ./screepy-*.rpm sway
           rpm -qp --requires screepy-*.rpm
           for p in $(rpm -qp --recommends --suggests screepy-*.rpm); do
             dnf -q repoquery "$p" | grep -q . || { echo "missing package: $p"; exit 1; }
