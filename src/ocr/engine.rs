@@ -176,7 +176,7 @@ fn tesseract(path: &Path, langs: &str, job: &Job) -> Result<Option<String>> {
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .context("tesseract is not installed")?;
+        .map_err(|e| crate::tools::spawn_error("tesseract", e))?;
     let mut out = child.stdout.take().context("tesseract has no output")?;
     job.put(child);
     let mut tsv = String::new();

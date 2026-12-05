@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::process::{Command, Output};
 use std::rc::Rc;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use gtk4::{gio, glib};
 use image::RgbaImage;
 
@@ -34,7 +34,7 @@ fn zbarimg(path: &std::path::Path, extra: &[&str]) -> Result<Output> {
         .args(extra)
         .arg(path)
         .output()
-        .context("zbarimg is not installed")
+        .map_err(|e| crate::tools::spawn_error("zbarimg", e))
 }
 
 fn decode_records(raw: &[u8]) -> Option<String> {
@@ -126,7 +126,12 @@ pub fn scan(app: &Rc<App>, img: RgbaImage, area: Area) {
                 r.area = Some(area);
                 app.card.show(&app, r);
             }
-            _ => notify::send(t.app, t.qr_failed, ""),
+            Ok(Err(e)) => {
+                eprintln!("screepy: {e:#}");
+                let why = crate::tools::missing(&e).map(t.missing).unwrap_or_default();
+                notify::send(t.app, t.qr_failed, &why);
+            }
+            Err(_) => notify::send(t.app, t.qr_failed, ""),
         }
     });
 }

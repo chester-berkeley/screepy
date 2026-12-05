@@ -28,6 +28,7 @@ pub enum Status {
     Ready,
     Empty,
     Failed,
+    Missing(&'static str),
 }
 
 struct Press {
@@ -285,7 +286,10 @@ impl Inner {
                     st.doc = out.doc;
                     st.image = Some(out.image);
                 }
-                Err(_) => st.status = Status::Failed,
+                Err(e) => {
+                    eprintln!("screepy: {e:#}");
+                    st.status = crate::tools::missing(&e).map_or(Status::Failed, Status::Missing);
+                }
             }
             st.since = Instant::now();
         }
@@ -487,6 +491,7 @@ impl Inner {
             Status::Busy => t.recognising.to_owned(),
             Status::Empty => t.text_none.to_owned(),
             Status::Failed => t.text_failed.to_owned(),
+            Status::Missing(tool) => (t.missing)(tool),
             Status::Ready => match &picked {
                 Some(s) => {
                     let (n, c) = model::stats(s);
@@ -499,7 +504,7 @@ impl Inner {
             },
         };
         let colour = match status {
-            Status::Empty | Status::Failed => theme.c("hot"),
+            Status::Empty | Status::Failed | Status::Missing(_) => theme.c("hot"),
             _ if picked.is_some() => theme.c("bright"),
             _ => theme.c("dim"),
         };

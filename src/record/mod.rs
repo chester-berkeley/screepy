@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use gtk4::{gio, glib, prelude::*};
 use gtk4_layer_shell::{KeyboardMode, LayerShell};
 use rustix::process::Signal;
@@ -168,7 +168,7 @@ struct Plan {
 enum Event {
     Started(u32),
     Exited,
-    Failed,
+    Failed(Option<&'static str>),
 }
 
 fn send(epoch: u64, ev: Event) {
@@ -199,7 +199,7 @@ fn record(epoch: u64, plan: &Plan) -> Result<()> {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .spawn()
-        .context("wf-recorder is not installed")?;
+        .map_err(|e| crate::tools::spawn_error("wf-recorder", e))?;
     plan.pid.store(child.id(), Ordering::SeqCst);
     send(epoch, Event::Started(child.id()));
     child.wait()?;
@@ -212,7 +212,7 @@ fn ffmpeg(args: &[&str]) -> Result<()> {
         .args(args)
         .stdin(Stdio::null())
         .status()
-        .context("ffmpeg is not installed")?
+        .map_err(|e| crate::tools::spawn_error("ffmpeg", e))?
         .success();
     if !ok {
         bail!("ffmpeg failed");
@@ -564,7 +564,7 @@ impl Recorder {
                 Ok(()) => send(epoch, Event::Exited),
                 Err(e) => {
                     eprintln!("screepy: {e:#}");
-                    send(epoch, Event::Failed);
+                    send(epoch, Event::Failed(crate::tools::missing(&e)));
                 }
             });
         match spawned {
@@ -672,15 +672,17 @@ impl Recorder {
                         }
                         Ok(Err(e)) => {
                             eprintln!("screepy: {e:#}");
-                            notify::send(t.app_rec, t.rec_failed, "");
+                            let why = crate::tools::missing(&e).map(t.missing).unwrap_or_default();
+                            notify::send(t.app_rec, t.rec_failed, &why);
                         }
                         Err(_) => notify::send(t.app_rec, t.rec_failed, ""),
                     }
                 });
             }
-            Event::Failed => {
+            Event::Failed(tool) => {
                 self.end();
-                notify::send(t.app_rec, t.rec_failed, "");
+                let why = tool.map(t.missing).unwrap_or_default();
+                notify::send(t.app_rec, t.rec_failed, &why);
             }
         }
     }

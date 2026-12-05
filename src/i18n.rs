@@ -77,6 +77,7 @@ pub struct Strings {
     pub rec_stop: &'static str,
     pub rec_saving: &'static str,
     pub config_invalid: &'static str,
+    pub missing: fn(&str) -> String,
 }
 
 impl Strings {
@@ -269,6 +270,7 @@ pub static EN: Strings = Strings {
     rec_stop: "Stop recording",
     rec_saving: "Saving…",
     config_invalid: "Settings file has errors · keeping the previous settings",
+    missing: |tool| format!("{tool} is not installed"),
 };
 
 // ---- turkish
@@ -407,6 +409,7 @@ pub static TR: Strings = Strings {
     rec_stop: "Kaydı durdur",
     rec_saving: "Kaydediliyor…",
     config_invalid: "Ayar dosyasında hata var · önceki ayarlar korunuyor",
+    missing: |tool| format!("{tool} yüklü değil"),
 };
 
 #[cfg(test)]
@@ -514,6 +517,7 @@ mod tests {
         }
         out.push(("lines".into(), (s.lines)(2, 3)));
         out.push(("seconds".into(), (s.seconds)(3)));
+        out.push(("missing".into(), (s.missing)("x")));
         out.push(("scan_hint".into(), (s.scan_hint)("x")));
         out.push(("rec_hint".into(), (s.rec_hint)(true)));
         out.push(("scroll_height".into(), (s.scroll_height)(1200)));
@@ -555,6 +559,7 @@ mod tests {
         assert_eq!((EN.lines)(1, 5), "1 line · 5 characters");
         assert_eq!((EN.lines)(2, 1), "2 lines · 1 character");
         assert_eq!((TR.seconds)(3), "3 sn");
+        assert_eq!((TR.missing)("tesseract"), "tesseract yüklü değil");
         assert!((EN.rec_hint)(true).contains("a  audio"));
     }
 }

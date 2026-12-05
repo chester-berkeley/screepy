@@ -361,10 +361,13 @@ cargo build --release
 install -Dm755 target/release/screepy ~/.local/bin/screepy
 ```
 
-<details>
+Then install the runtime tools below for OCR, QR codes and recording.
+
+<details open>
 <summary><b>Runtime tools</b></summary>
 
-screepy captures and copies on its own. These tools turn on the remaining features:
+A source build does not pull these in. screepy captures and copies on its own; these tools
+turn on the remaining features. If one is missing, the feature that needs it says so.
 
 | Tool | Enables |
 |---|---|
@@ -374,6 +377,23 @@ screepy captures and copies on its own. These tools turn on the remaining featur
 | `wireplumber`, `pipewire` | desktop audio in recordings |
 | `grim` | capture on compositors without the screencopy protocols |
 | `libnotify`, `xdg-utils` | notifications, opening files |
+
+```sh
+# Arch
+sudo pacman -S tesseract tesseract-data-eng zbar wf-recorder ffmpeg wireplumber libnotify xdg-utils grim
+
+# Fedora
+sudo dnf install tesseract tesseract-langpack-eng zbar wf-recorder ffmpeg-free wireplumber libnotify xdg-utils grim
+
+# Debian / Ubuntu
+sudo apt install tesseract-ocr tesseract-ocr-eng zbar-tools wf-recorder ffmpeg wireplumber libnotify-bin xdg-utils grim
+```
+
+Recording encodes with `libx264`, which Fedora's `ffmpeg-free` leaves out. If video and GIF
+recording fail there, install `ffmpeg` from [RPM Fusion](https://rpmfusion.org/Howto/Multimedia).
+
+For more OCR languages add their data packages, for example `tesseract-data-tur`,
+`tesseract-langpack-tur` or `tesseract-ocr-tur`, and list them under `[ocr] languages`.
 
 </details>
 

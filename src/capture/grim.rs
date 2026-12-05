@@ -1,13 +1,13 @@
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Result, bail};
 use image::RgbaImage;
 
 pub fn grab(output: &str) -> Result<RgbaImage> {
     let out = Command::new("grim")
         .args(["-t", "png", "-l", "0", "-o", output, "-"])
         .output()
-        .context("grim is not installed")?;
+        .map_err(|e| crate::tools::spawn_error("grim", e))?;
     if !out.status.success() {
         bail!(
             "grim failed: {}",

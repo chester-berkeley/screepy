@@ -21,4 +21,5 @@ pub mod result_card;
 pub mod scroll;
 pub mod shot;
 pub mod theme;
+pub mod tools;
 pub mod ui;
