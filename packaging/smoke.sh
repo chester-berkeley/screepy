@@ -13,24 +13,34 @@ XDG_RUNTIME_DIR=$(mktemp -d)
 chmod 700 "$XDG_RUNTIME_DIR"
 export WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 WLR_RENDERER=pixman
 
+pids=()
+finish() {
+  status=$?
+  if [ "$status" -ne 0 ]; then
+    ls -la "$XDG_RUNTIME_DIR"
+    for log in "$XDG_RUNTIME_DIR"/*.log; do
+      echo "== $log"
+      cat "$log"
+    done
+  fi
+  kill "${pids[@]}" 2>/dev/null || true
+}
+trap finish EXIT
+
 sway -c /dev/null >"$XDG_RUNTIME_DIR/sway.log" 2>&1 &
-sway_pid=$!
+pids+=($!)
+socket=
 for _ in $(seq 100); do
-  [ -S "$XDG_RUNTIME_DIR/wayland-1" ] && break
+  socket=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'wayland-*' -printf '%f\n' | head -n 1)
+  [ -n "$socket" ] && break
   sleep 0.1
 done
-export WAYLAND_DISPLAY=wayland-1
+test -n "$socket"
+export WAYLAND_DISPLAY=$socket
 
 screepy daemon >"$XDG_RUNTIME_DIR/screepy.log" 2>&1 &
-daemon_pid=$!
+pids+=($!)
 sleep 2
 screepy screen
 sleep 2
-
-status=0
-if ! ls "$HOME"/Pictures/Screenshots/*.png; then
-  cat "$XDG_RUNTIME_DIR/sway.log" "$XDG_RUNTIME_DIR/screepy.log"
-  status=1
-fi
-kill "$daemon_pid" "$sway_pid" 2>/dev/null || true
-exit "$status"
+ls "$HOME"/Pictures/Screenshots/*.png
