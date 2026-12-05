@@ -61,7 +61,7 @@ assets = [
 
 [package.metadata.generate-rpm]
 summary = "Screenshot, recording, OCR and QR tool for layer-shell Wayland compositors"
-auto-req = "builtin"
+auto-req = "disabled"
 assets = [
   { source = "target/release/screepy", dest = "/usr/bin/screepy", mode = "755" },
   { source = "target/dist/man/*.1.gz", dest = "/usr/share/man/man1/", mode = "644", doc = true },
@@ -73,6 +73,7 @@ assets = [
 ]
 
 [package.metadata.generate-rpm.requires]
+glibc = ">= 2.41"
 gtk4 = ">= 4.14"
 gtk4-layer-shell = "*"
 

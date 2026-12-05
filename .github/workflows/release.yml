@@ -86,6 +86,7 @@ jobs:
         env:
           DEBIAN_FRONTEND: noninteractive
         run: |
+          rm -f /etc/dpkg/dpkg.cfg.d/excludes
           apt-get update
           apt-get install -y ./screepy_*.deb sway
           dpkg-deb -f screepy_*.deb Depends
