@@ -9,6 +9,7 @@ use crate::config::{
     Config, GIF_FPS, GIF_WIDTH, SCROLL_HEIGHT, SCROLL_INTERVAL, VIDEO_FPS, VIDEO_QUALITY,
 };
 use crate::ipc::{self, Invocation};
+use crate::setup::{Choice, Target};
 
 const ABOUT: &str = "Screenshot, screen recording, OCR and QR tool for Wayland";
 
@@ -19,7 +20,7 @@ other layer-shell Wayland compositors.
 Unix socket in $XDG_RUNTIME_DIR. The capture commands, `pin` and `restore-clipboard` start it \
 when it is not running; the others fail with exit status 1 instead. Bind the commands to \
 keys in your compositor, for example `bind = , Print, exec, screepy open` on Hyprland or \
-`bindsym Print exec screepy open` on Sway.
+`bindsym Print exec screepy open` on Sway; `screepy setup` prints the bindings for yours.
 
 Overlay keys: drag selects an area, Space toggles window mode, Tab and Shift+Tab cycle \
 area/window/screen, r cycles the kind, t cycles the delay (0, 3, 10 s), a toggles audio for \
@@ -31,6 +32,7 @@ recordings, Enter captures, Esc cancels.";
     version,
     about = ABOUT,
     long_about = LONG_ABOUT,
+    after_help = "Bind the capture commands to keys; 'screepy setup' prints the config for your compositor.",
     after_long_help = config_help(),
     arg_required_else_help = true
 )]
@@ -105,6 +107,24 @@ printed."
     Ping,
     #[command(about = "Stop the daemon")]
     Quit,
+    #[command(
+        about = "Print key binding snippets for your compositor (screepy binds no keys itself)",
+        long_about = "Print ready-to-paste key bindings for the running compositor, detected \
+from the environment: Hyprland (hyprland.lua syntax when $XDG_CONFIG_HOME/hypr/hyprland.lua \
+exists, hyprland.conf otherwise), Sway, niri, river or COSMIC. When the compositor is unknown \
+the bindings for every supported compositor are printed. Needs no daemon and no Wayland session."
+    )]
+    Setup {
+        #[arg(
+            long,
+            value_enum,
+            conflicts_with = "all",
+            help = "Print the bindings for this compositor instead of the detected one"
+        )]
+        compositor: Option<Target>,
+        #[arg(long, help = "Print the bindings for every supported compositor")]
+        all: bool,
+    },
     #[command(about = "Print a shell completion script to standard output")]
     Completions {
         #[arg(value_enum)]
@@ -273,13 +293,17 @@ fn words(cmd: &Cmd) -> Vec<String> {
         Cmd::Ping => w("ping"),
         Cmd::Quit => w("quit"),
         Cmd::External(args) => args.clone(),
-        Cmd::Completions { .. } | Cmd::Manpage { .. } | Cmd::ServeClipboard { .. } => Vec::new(),
+        Cmd::Completions { .. }
+        | Cmd::Manpage { .. }
+        | Cmd::ServeClipboard { .. }
+        | Cmd::Setup { .. } => Vec::new(),
     }
 }
 
 pub enum Action {
     Run(Invocation),
     Completions(Shell),
+    Setup(Choice),
     Manpage(Option<PathBuf>),
     ServeClipboard { mime: String, sensitive: bool },
 }
@@ -288,6 +312,11 @@ pub fn action(cli: &Cli) -> Result<Action, String> {
     match &cli.command {
         Cmd::Completions { shell } => Ok(Action::Completions(*shell)),
         Cmd::Manpage { dir } => Ok(Action::Manpage(dir.clone())),
+        Cmd::Setup { compositor, all } => Ok(Action::Setup(match (compositor, all) {
+            (_, true) => Choice::All,
+            (Some(target), false) => Choice::Only(*target),
+            (None, false) => Choice::Detect,
+        })),
         Cmd::ServeClipboard { mime, sensitive } => Ok(Action::ServeClipboard {
             mime: mime.clone(),
             sensitive: *sensitive,
@@ -363,6 +392,37 @@ mod tests {
         assert!(parse("pin /definitely/not/here.png").is_err());
         assert!(parse("frobnicate").is_err());
         assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn parses_setup() {
+        assert!(matches!(parse("setup"), Ok(Action::Setup(Choice::Detect))));
+        assert!(matches!(
+            parse("setup --all"),
+            Ok(Action::Setup(Choice::All))
+        ));
+        assert!(matches!(
+            parse("setup --compositor hyprland-lua"),
+            Ok(Action::Setup(Choice::Only(Target::HyprlandLua)))
+        ));
+        assert!(matches!(
+            parse("setup --compositor cosmic"),
+            Ok(Action::Setup(Choice::Only(Target::Cosmic)))
+        ));
+        for (name, target) in [
+            ("hyprland", Target::Hyprland),
+            ("sway", Target::Sway),
+            ("niri", Target::Niri),
+            ("river", Target::River),
+        ] {
+            match parse(&format!("setup --compositor {name}")) {
+                Ok(Action::Setup(Choice::Only(got))) => assert_eq!(got, target),
+                _ => panic!("setup --compositor {name}"),
+            }
+        }
+        assert!(parse("setup --compositor kwin").is_err());
+        assert!(parse("setup --compositor sway --all").is_err());
+        assert!(parse("setup sway").is_err());
     }
 
     #[test]

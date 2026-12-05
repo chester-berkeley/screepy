@@ -7,6 +7,9 @@ use screepy::ipc::{self, Invocation};
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let action = cli::action(&cli);
+    if let Ok(action) = &action {
+        screepy::hint::maybe_show(action);
+    }
     if matches!(
         action,
         Ok(Action::Run(Invocation::Daemon | Invocation::Send(_)))
@@ -40,6 +43,10 @@ fn main() -> ExitCode {
         }
         Ok(Action::Completions(shell)) => {
             cli::completions(shell, &mut std::io::stdout().lock());
+            ExitCode::SUCCESS
+        }
+        Ok(Action::Setup(choice)) => {
+            print!("{}", screepy::setup::run(choice));
             ExitCode::SUCCESS
         }
         Ok(Action::ServeClipboard { mime, sensitive }) => {

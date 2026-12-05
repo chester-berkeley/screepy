@@ -6,7 +6,7 @@
 
 **Screenshots, recordings, OCR and QR for Wayland, in one small daemon.**
 
-[Features](#features) · [Install](#install) · [Usage](#usage) · [Configuration](#configuration) · [Building](#building-from-source) · [Contributing](#contributing)
+[Features](#features) · [Install](#install) · [Bind your keys](#bind-your-keys) · [Usage](#usage) · [Configuration](#configuration) · [Building](#building-from-source) · [Contributing](#contributing)
 
 <img src="docs/screenshots/demo.gif" alt="Selecting an area, annotating it and saving it with screepy">
 
@@ -169,9 +169,13 @@ install -Dm755 screepy-v*-x86_64-linux/screepy ~/.local/bin/screepy
 
 To build it yourself, see [Building from source](#building-from-source).
 
-## Usage
+However you installed it, next [bind your keys](#bind-your-keys).
 
-Bind the commands to keys. The daemon starts by itself on the first capture.
+## Bind your keys
+
+screepy binds no keys itself. Run `screepy setup` to print the bindings for your
+compositor, or `screepy setup --all` to print them for every supported one. The daemon
+starts by itself on the first capture.
 
 <details open>
 <summary><b>Hyprland</b></summary>
@@ -225,6 +229,65 @@ bindsym Mod4+Shift+q exec screepy qr
 </details>
 
 <details>
+<summary><b>niri</b></summary>
+
+Merge the lines into your existing binds block and remove niri's default Print, Ctrl+Print and Alt+Print screenshot binds.
+
+```kdl
+binds {
+    Print { spawn "screepy" "open"; }
+    Shift+Print { spawn "screepy" "screen"; }
+    Ctrl+Print { spawn "screepy" "record"; }
+    Ctrl+Shift+Print { spawn "screepy" "gif"; }
+    Alt+Print { spawn "screepy" "scroll"; }
+    Super+Shift+T { spawn "screepy" "text"; }
+    Super+Shift+Q { spawn "screepy" "qr"; }
+}
+```
+
+</details>
+
+<details>
+<summary><b>river</b></summary>
+
+riverctl is river 0.3 and river-classic; on river 0.4 and later bind the commands in your window manager.
+
+```sh
+riverctl map normal None Print spawn "screepy open"
+riverctl map normal Shift Print spawn "screepy screen"
+riverctl map normal Control Print spawn "screepy record"
+riverctl map normal Control+Shift Print spawn "screepy gif"
+riverctl map normal Alt Print spawn "screepy scroll"
+riverctl map normal Super+Shift T spawn "screepy text"
+riverctl map normal Super+Shift Q spawn "screepy qr"
+```
+
+</details>
+
+<details>
+<summary><b>COSMIC</b></summary>
+
+```
+1. Open COSMIC Settings > Input devices > Keyboard > Keyboard shortcuts > Custom shortcuts.
+2. For each row below choose "Add shortcut", enter a name and the command, then type the keys.
+3. Print is already used by "Take a screenshot"; choose "Replace" when asked.
+
+   Print              screepy open
+   Shift+Print        screepy screen
+   Ctrl+Print         screepy record
+   Ctrl+Shift+Print   screepy gif
+   Alt+Print          screepy scroll
+   Super+Shift+T      screepy text
+   Super+Shift+Q      screepy qr
+```
+
+</details>
+
+## Usage
+
+With your keys bound (see [above](#bind-your-keys)), these are the commands and shortcuts.
+
+<details>
 <summary><b>All commands</b></summary>
 
 | Command | What it does |
@@ -243,6 +306,7 @@ bindsym Mod4+Shift+q exec screepy qr
 | `screepy restore-clipboard` | Put back what was on the clipboard before the last capture |
 | `screepy reload` | Reload the config (it also reloads by itself on change) |
 | `screepy daemon` · `quit` · `ping` | Run, stop or check the daemon |
+| `screepy setup` | Print key bindings for your compositor |
 | `screepy completions <shell>` | Print a bash, zsh, fish, elvish or PowerShell completion |
 
 Exit status: `0` success, `1` failure or no daemon running, `2` invalid arguments.

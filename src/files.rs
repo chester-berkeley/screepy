@@ -73,6 +73,10 @@ pub fn runtime_dir() -> PathBuf {
     ensure_runtime_dir().unwrap_or_else(|_| PathBuf::from("/nonexistent/screepy"))
 }
 
+pub fn state_dir() -> Option<PathBuf> {
+    dirs::state_dir().map(|d| d.join("screepy"))
+}
+
 pub fn stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
 }
