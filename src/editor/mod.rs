@@ -202,7 +202,7 @@ impl Editor {
             gtk4::style_context_add_provider_for_display(
                 &display,
                 &self.css,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 2,
+                crate::theme::PRIORITY + 1,
             );
         }
         self.load_css();

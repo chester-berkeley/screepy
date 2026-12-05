@@ -451,6 +451,8 @@ window.screepy {{ background: transparent; }}
 
 // ---- css provider
 
+pub const PRIORITY: u32 = gtk4::STYLE_PROVIDER_PRIORITY_USER + 1;
+
 thread_local! {
     static PROVIDER: RefCell<Option<gtk4::CssProvider>> = const { RefCell::new(None) };
 }
@@ -463,11 +465,7 @@ pub fn install(theme: &Theme) {
         let mut p = p.borrow_mut();
         let provider = p.get_or_insert_with(|| {
             let provider = gtk4::CssProvider::new();
-            gtk4::style_context_add_provider_for_display(
-                &display,
-                &provider,
-                gtk4::STYLE_PROVIDER_PRIORITY_APPLICATION + 1,
-            );
+            gtk4::style_context_add_provider_for_display(&display, &provider, PRIORITY);
             provider
         });
         provider.load_from_string(&theme.css());

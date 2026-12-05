@@ -176,11 +176,7 @@ pub fn install_css(theme: &Theme) {
             gtk4::style_context_remove_provider_for_display(&display, &old);
         }
     });
-    gtk4::style_context_add_provider_for_display(
-        &display,
-        &provider,
-        gtk4::STYLE_PROVIDER_PRIORITY_USER,
-    );
+    gtk4::style_context_add_provider_for_display(&display, &provider, crate::theme::PRIORITY + 2);
 }
 
 #[cfg(test)]
